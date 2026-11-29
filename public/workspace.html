@@ -8,6 +8,7 @@
     <script type="module" src="/workspace.js"></script>
 </head>
 <body>
+    <a class="skip-link" id="skip-link" href="#entrance">跳至正文</a>
     <header class="topbar">
         <a class="brand" href="/">People<span>Suite</span></a>
         <div class="session-tools" id="session-tools" hidden>
@@ -17,7 +18,7 @@
             <button type="button" class="subtle" id="logout">退出</button>
         </div>
     </header>
-    <main id="entrance" class="entrance">
+    <main id="entrance" class="entrance" tabindex="-1">
         <section class="signin">
             <h1>登录人力资源工作台</h1>
             <form id="login">

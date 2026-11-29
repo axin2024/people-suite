@@ -30,9 +30,29 @@ $extra=$jobs->onboard($actor,$alpha,$position,$hire['offer_id'],'add-onboard',['
 $otherMember=new Access($db,$actor->groupId,$accounts->createAccount($actor->groupId,'internal-other@example.test','Second employee',DEMO_PASSWORD));
 $organization->grantRole($actor,$alpha,$otherMember->accountId,'employee');
 $people->linkAccount($actor,$alpha,$extra['employment_id'],'add-link',$otherMember->accountId);
+$employeeEmails=[$member->accountId=>'internal-employee@example.test',$otherMember->accountId=>'internal-other@example.test'];
+$browserOrigin=getenv('HCM_MOVE_BROWSER');
+$evidencePath=getenv('HCM_MOVE_EVIDENCE');
+$browserRecord=['group'=>$group,'company_id'=>$alpha,'other_company_id'=>$beta,'opening_id'=>$vacancy['opening_id'],
+    'source_manager'=>'dept-manager@example.test','target_manager'=>'outside-judge@example.test'];
+$browserStage=function (string $stage,array $data) use ($browserOrigin,$browserRecord,$evidencePath): array {
+    $command=['python','-B',__DIR__.'/mobility_workbench.py',$browserOrigin,'--stage',$stage];
+    if ($evidencePath) array_push($command,'--evidence-dir',dirname($evidencePath));
+    if ($chrome=getenv('HCM_MOVE_CHROME')) array_push($command,'--chrome',$chrome);
+    $process=proc_open($command,[0=>['pipe','r'],1=>['pipe','w'],2=>STDERR],$pipes);
+    if ($process===false) throw new RuntimeException('Could not start the mobility browser fixture.');
+    fwrite($pipes[0], json_encode($browserRecord+$data,JSON_THROW_ON_ERROR));
+    fclose($pipes[0]);
+    $output=stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    if (proc_close($process)!==0) throw new RuntimeException('Mobility browser failed at '.$stage);
+    return json_decode($output,true,flags:JSON_THROW_ON_ERROR);
+};
 $candidates=[];
-foreach ([[$member,$employmentId],[$otherMember,$extra['employment_id']]] as [$employee,$employment]) {
-    $app=$market->apply($employee,$alpha,$vacancy['opening_id'],'apply-move',['motivation'=>'申请发展岗位']);
+foreach ([[$member,$employmentId],[$otherMember,$extra['employment_id']]] as $index=>[$employee,$employment]) {
+    $email=$employeeEmails[$employee->accountId];
+    $app=$browserOrigin?$browserStage('apply',['employee'=>$email,'width'=>$index===0?1366:390])
+        :$market->apply($employee,$alpha,$vacancy['opening_id'],'apply-move',['motivation'=>'申请发展岗位']);
     $market->score($actor,$alpha,$app['application_id'],'review-'.$app['application_id'],['score'=>91,'notes'=>'人事评审记录']);
     $market->score($unassigned,$alpha,$app['application_id'],'judge-'.$app['application_id'],['score'=>90,'notes'=>'主管独立评审']);
     $candidates[$app['application_id']]=[$employee,$employment];
@@ -57,7 +77,9 @@ verify(in_array($first,array_column($moves->board($moving,$alpha,0)['items'],'id
 $notMoving=array_values(array_filter($candidates,fn($c)=>$c[1]!==$employment))[0];
 verify(!in_array($first,array_column($moves->board($notMoving[0],$alpha,0)['items'],'id'),true),'Other candidate cannot read the reserved move.');
 $sourceSign=['owner_id'=>$budgetManagerId,'checklist'=>'归档项目排班，向接手人移交设备清单','notes'=>'原部门已确认交接'];
+if ($browserOrigin) $browserStage('before-signing',['employee'=>$employeeEmails[$moving->accountId],'move'=>$first]);
 $moves->update($budgetManager,$alpha,$first,'sign-source','source-sign',['revision'=>1]+$sourceSign);
+if ($browserOrigin) $browserStage('after-source',['employee'=>$employeeEmails[$moving->accountId],'move'=>$first]);
 $moves->update($unassigned,$alpha,$first,'sign-target','target-sign',['revision'=>2,'notes'=>'新部门确认到岗日期']);
 reject(fn()=>$jobs->applyReservedMove($actor,$alpha,$first),'move_not_due');
 $db->run("SET timestamp=UNIX_TIMESTAMP('2027-06-30 15:59:00')");
@@ -110,13 +132,18 @@ $juneDept=array_column($june['departments'],null,'department_id')[$destination];
 $julyDept=array_column($july['departments'],null,'department_id')[$destination];
 verify($juneDept['internal_fills']===0 && $juneDept['internal_fill_rate']===null && $juneDept['vacant_days']===16 &&
     $julyDept['internal_fills']===1 && $julyDept['internal_fill_rate']==1 && $julyDept['vacant_days']===0,'Opening stays vacant June 15–30 and is filled once on July 1.');
-if ($evidencePath=getenv('HCM_MOVE_EVIDENCE')) {
-    $record=['group'=>$group,'company_id'=>$alpha,'source_manager'=>'dept-manager@example.test',
+if ($evidencePath || $browserOrigin) {
+    $organization->grantRole($actor,$beta,$financeId,'payroll_reviewer');
+    $record=$browserRecord+['employee'=>$employeeEmails[$moving->accountId],
+        'other_employee'=>$employeeEmails[$notMoving[0]->accountId],
+        'employee_name'=>$db->row('SELECT display_name FROM employees e JOIN employments h ON h.employee_id=e.id WHERE h.id=?',[$employment])['display_name'],
+        'other_employee_name'=>$db->row('SELECT display_name FROM employees e JOIN employments h ON h.employee_id=e.id WHERE h.id=?',[$notMoving[1]])['display_name'],
         'initial_request'=>array_replace($input,['application_id'=>$appId]),'initial_receipt'=>$successful[$appId],
         'withdrawn'=>$moves->detail($actor,$alpha,$first)['move'],'new_request'=>array_replace($input,['application_id'=>$appId,'offer_rev'=>$latest]),
         'new_receipt'=>$op,'effective'=>$effect,'handover'=>$historical['handover'],'june'=>[$juneClosure,$junePay],'july'=>[$julyClosure,$julyPay],
         'vacancy_june'=>$juneDept,'vacancy_july'=>$julyDept];
-    if (file_put_contents($evidencePath,json_encode($record,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n")===false)
+    if ($evidencePath && file_put_contents($evidencePath,json_encode($record,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n")===false)
         throw new RuntimeException('Could not save the synthetic mobility acceptance record.');
+    if ($browserOrigin) $browserStage('final',$record);
 }
 $db->run('SET timestamp=0');

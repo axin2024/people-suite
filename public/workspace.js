@@ -272,6 +272,7 @@ function showLogin(message = "") {
     $("session-tools").hidden = true;
     $("workspace").hidden = true;
     $("entrance").hidden = false;
+    $("skip-link").href = "#entrance";
 }
 
 async function openWorkspace(message = "") {
@@ -287,6 +288,7 @@ async function openWorkspace(message = "") {
     $("session-tools").hidden = false;
     $("entrance").hidden = true;
     $("workspace").hidden = false;
+    $("skip-link").href = "#content";
     selectCompany(message);
 }
 
@@ -324,7 +326,9 @@ async function open(id, record, message) {
         current: () => state.revision === revision,
         go: (recordId, feedback) => open(id, recordId, feedback),
         navigate: open,
-        tools: (...controls) => toolbar.prepend(...controls),
+        tools: (...controls) => {
+            if (state.revision === revision) toolbar.prepend(...controls);
+        },
         form: (...args) => operation(ctx, ...args),
         list: (...args) => paged(ctx, ...args),
     };

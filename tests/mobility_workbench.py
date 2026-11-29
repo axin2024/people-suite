@@ -1,58 +1,213 @@
-"""Read the synthetic workforce acceptance record through a real Chromium workbench."""
+"""Exercise synthetic employee mobility and payroll through Chromium."""
 
 import argparse
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
 
-def check(page, origin, record, screenshot):
-    page.goto(origin)
-    button = lambda label: page.get_by_role("button", name=label, exact=True)
+WIDTHS = (1366, 390)
 
-    def login(email):
-        page.get_by_label("集团代码").fill(record["group"])
-        page.get_by_label("邮箱").fill(email)
-        page.get_by_label("密码").fill("Synthetic-assertions-44")
-        button("登录").click()
-        expect(button("退出")).to_be_visible()
 
-    login(record["source_manager"])
-    button("内部调任").click()
-    expect(page.get_by_role("cell", name="已撤回", exact=True)).to_be_visible()
-    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name="已生效", exact=True)).filter(has_text="发展专员")
-    row.get_by_role("button", name="查看调任").click()
-    expect(page.get_by_role("heading", name=f"调任单 #{record['effective']['move_id']}", exact=True)).to_be_visible()
+def button(page, label):
+    return page.get_by_role("button", name=label, exact=True)
+
+
+def tab_to(page, control):
+    control.wait_for()
+    for _ in range(120):
+        if control.evaluate("element => element === document.activeElement"):
+            return
+        page.keyboard.press("Tab")
+    raise AssertionError(f"Control cannot be reached by Tab: {control}")
+
+
+def activate(page, control, keyboard):
+    if keyboard:
+        tab_to(page, control)
+        page.keyboard.press("Enter")
+    else:
+        control.click()
+
+
+def login(page, record, email, keyboard=False):
+    for label, value in [("集团代码", record["group"]), ("邮箱", email), ("密码", "Synthetic-assertions-44")]:
+        field = page.get_by_label(label, exact=True)
+        if keyboard:
+            tab_to(page, field)
+            page.keyboard.type(value)
+        else:
+            field.fill(value)
+    activate(page, button(page, "登录"), keyboard)
+    expect(button(page, "退出")).to_be_visible()
+    expect(page.get_by_label("当前法人")).to_have_value(str(record["company_id"]))
+
+
+def snapshot(page, directory, label):
+    if directory:
+        page.screenshot(path=directory / f"{label}-{page.viewport_size['width']}.png", full_page=True)
+
+
+def apply_for_opening(page, record, directory):
+    login(page, record, record["employee"], keyboard=True)
+    activate(page, button(page, "内部人才市场"), keyboard=True)
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name="发展专员", exact=True))
+    activate(page, row.get_by_role("button", name="查看匹配依据"), keyboard=True)
+    expect(page.get_by_role("heading", name="发展专员", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="OPS", exact=True)).to_be_visible()
+    tab_to(page, page.get_by_label("申请说明"))
+    page.keyboard.insert_text("申请发展岗位")
+    with page.expect_response(re.compile(r"/talent/market/" + str(record["opening_id"]) + r"/apply$")) as submission:
+        activate(page, button(page, "投递申请"), keyboard=True)
+    response = submission.value
+    assert response.ok, response.text()
+    receipt = response.json()
+    expect(button(page, "撤回本次竞聘").locator("xpath=ancestor::tr").get_by_role(
+        "cell", name=str(receipt["application_id"]), exact=True)).to_be_visible()
+    snapshot(page, directory, "application-keyboard")
+    return receipt
+
+
+def open_move(page, move, keyboard=False):
+    activate(page, button(page, "内部调任"), keyboard)
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=str(move), exact=True)).filter(has_text="发展专员")
+    activate(page, row.get_by_role("button", name="查看调任"), keyboard)
+    expect(page.get_by_role("heading", name=f"调任单 #{move}", exact=True)).to_be_visible()
+    expect(page.locator(".move-stages h3")).to_have_text(["调出部门签核", "调入部门签核", "调出部门交接", "调任生效"])
+
+
+def check_pending(page, record, actor, signed, directory):
+    login(page, record, record[actor], keyboard=True)
+    open_move(page, record["move"], keyboard=True)
+    expect(page.locator(".move-stages li").nth(0).locator(".badge")).to_have_text("已签核" if signed else "待签核")
+    expect(page.locator(".move-stages li").nth(1).locator(".badge")).to_have_text("待签核")
+    expect(button(page, "签核并分配交接")).to_have_count(int(actor == "source_manager" and not signed))
+    expect(button(page, "接收部门签核")).to_have_count(int(actor == "target_manager"))
+    expect(button(page, "撤回调任")).to_have_count(int(actor == "employee"))
+    snapshot(page, directory, f"{actor}-{'after-source' if signed else 'before-signing'}")
+
+
+def check_final(page, origin, record, directory, screenshot):
+    width = page.viewport_size["width"]
+    login(page, record, record["source_manager"])
+    open_move(page, record["effective"]["move_id"])
+    expect(page.get_by_role("heading", name="原任职", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="生效任职", exact=True)).to_be_visible()
+    expect(page.locator("time.move-date")).to_have_text(record["effective"]["effective_date"])
+    expect(page.locator(".move-stages .badge")).to_have_text(["已签核", "已签核", "已完成", "已生效"])
     expect(page.get_by_text(record["handover"]["checklist"], exact=True)).to_be_visible()
     expect(page.get_by_text("确认重新录用", exact=True)).to_be_visible()
     expect(page.get_by_text("原部门已确认交接", exact=True)).to_be_visible()
-    expect(page.locator("dl div").filter(has=page.get_by_text("生效任职记录", exact=True)).locator("dd")).to_have_text(str(record["effective"]["assignment_id"]))
-    if screenshot:
+    assignment = record["effective"]["assignment_id"]
+    expect(page.locator("dl div").filter(has=page.get_by_text("生效任职记录", exact=True)).locator("dd")).to_have_text(str(assignment))
+    snapshot(page, directory, "effective-move")
+    if screenshot and width == WIDTHS[0]:
         page.screenshot(path=screenshot, full_page=True)
-    button("退出").click()
-    login("finance@example.test")
-    button("薪资账期").click()
-    for month, closure in [("2027-06", record["june"][0]), ("2027-07", record["july"][0])]:
-        row = page.get_by_role("row").filter(has_text=month)
-        row.get_by_role("button", name="查看账期").click()
+    if width == WIDTHS[1]:
+        page.set_viewport_size({"width": 320, "height": 820})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator(".move-stages").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
+        page.set_viewport_size({"width": width, "height": 820})
+    tab_to(page, page.get_by_role("link", name="跳至正文"))
+    page.keyboard.press("Enter")
+    expect(page.locator("main#content")).to_be_focused()
+    button(page, "返回调任列表").click()
+    expect(page.get_by_role("cell", name="已撤回", exact=True)).to_be_visible()
+
+    button(page, "退出").click()
+    login(page, record, "finance@example.test")
+    button(page, "薪资账期").click()
+    for month, (closure, segments) in [("2027-06", record["june"]), ("2027-07", record["july"])]:
+        page.get_by_role("row").filter(has_text=month).get_by_role("button", name="查看账期").click()
         expect(page.get_by_text(month + " 薪资账期", exact=True)).to_be_visible()
         expect(page.get_by_text(closure["digest"], exact=True)).to_be_visible()
-        button("薪资账期").click()
+        expect(page.get_by_role("cell", name=record["other_employee_name"], exact=True)).to_be_visible()
+        employee = page.get_by_role("row").filter(has=page.get_by_role("cell", name=record["employee_name"], exact=True))
+        employee.get_by_role("button", name="查看试算单").click()
+        segment = segments[0]
+        dates = [month + "-01", "2027-07-01" if month == "2027-06" else "2027-08-01"]
+        panel = page.get_by_role("heading", name="出勤与合同计算分段").locator("xpath=..")
+        expect(panel.get_by_role("row")).to_have_count(2)
+        for index, expected in [(0, segment["line_no"]), (1, dates[0]), (2, dates[1]), (4, segment["department_id"]), (5, segment["assignment_id"])]:
+            expect(panel.get_by_role("cell").nth(index)).to_have_text(str(expected))
+        expect(panel.get_by_role("cell").nth(10)).to_have_text(re.compile(r"9,000\.00"))
+        snapshot(page, directory, f"finance-{month}")
+        button(page, "薪资账期").click()
+
+    page.get_by_role("row").filter(has_text="2027-07").get_by_role("button", name="查看账期").click()
+    expect(page.get_by_role("cell", name=record["other_employee_name"], exact=True)).to_be_visible()
+    picker = page.get_by_label("当前法人")
+    picker.select_option(str(record["other_company_id"]))
+    expect(page.get_by_role("heading", name="账期与最新试算")).to_be_visible()
+    for text in (record["employee_name"], record["other_employee_name"], "2027-07", record["july"][0]["digest"]):
+        expect(page.locator("#view")).not_to_contain_text(text)
+    expect(page.locator("datalist option")).to_have_count(0)
+    snapshot(page, directory, "finance-south-company")
+    picker.select_option(str(record["company_id"]))
+    page.get_by_role("row").filter(has_text="2027-07").get_by_role("button", name="查看账期").click()
+    expect(page.get_by_role("cell", name=record["other_employee_name"], exact=True)).to_be_visible()
+
+    button(page, "退出").click()
+    login(page, record, record["employee"])
+    expect(button(page, "薪资账期")).to_have_count(0)
+    expect(page.get_by_label("当前法人").locator("option")).to_have_count(1)
+    button(page, "我的工资单").click()
+    expect(page.get_by_role("heading", name="已发布工资单")).to_be_visible()
+    expect(page.locator("#view")).not_to_contain_text(record["other_employee_name"])
+    expect(page.locator("datalist option")).to_have_count(0)
+    page.get_by_role("row").filter(has_text="2027-07").get_by_role("button", name="查看工资单").click()
+    expect(page.get_by_role("heading", name="2027-07 工资单")).to_be_visible()
+    expect(page.get_by_text(record["july"][0]["digest"], exact=True)).to_be_visible()
+    expect(page.locator("#view")).not_to_contain_text(record["other_employee_name"])
+    salary = page.request.get(f"{origin}/api/companies/{record['company_id']}/payroll/payslips/{record['july'][1][0]['payslip_id']}")
+    assert salary.status in (403, 404), salary.status
+    snapshot(page, directory, "employee-only-payroll")
+    cold_load = os.getenv("V3_TEST_COLD_LOAD")
+    if cold_load and directory and width == WIDTHS[0]:
+        options = {"project": "people-suite", "target": page.url, "selector": "#view > .panel > h2",
+                   "output": str(directory / "cold-load.json"), "storageState": page.context.storage_state()}
+        subprocess.run(["node", cold_load], input=json.dumps(options), text=True, encoding="utf-8", check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
-    parser.add_argument("evidence", type=Path)
+    parser.add_argument("evidence", type=Path, nargs="?")
+    parser.add_argument("--stage", choices=("apply", "before-signing", "after-source", "final"), default="final")
+    parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--chrome")
     parser.add_argument("--screenshot")
     args = parser.parse_args()
+    record = json.loads(args.evidence.read_text(encoding="utf-8") if args.evidence else sys.stdin.buffer.read())
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chrome)
         try:
-            page = browser.new_page(viewport={"width": 1366, "height": 900})
-            check(page, args.origin, json.loads(args.evidence.read_text(encoding="utf-8")), args.screenshot)
-            print("Verified withdrawn and effective moves, both signatures, handover, assignment and two payroll closures.")
+            def open_page(width):
+                page = browser.new_page(viewport={"width": width, "height": 900 if width > 400 else 820})
+                page.goto(args.origin)
+                return page
+
+            if args.stage == "apply":
+                page = open_page(record["width"])
+                result = apply_for_opening(page, record, args.evidence_dir)
+            else:
+                for width in WIDTHS:
+                    if args.stage == "final":
+                        page = open_page(width)
+                        check_final(page, args.origin, record, args.evidence_dir, args.screenshot)
+                        page.context.close()
+                    else:
+                        signed = args.stage == "after-source"
+                        for actor in (("target_manager",) if signed else ("employee", "source_manager", "target_manager")):
+                            page = open_page(width)
+                            check_pending(page, record, actor, signed, args.evidence_dir)
+                            page.context.close()
+                result = {"stage": args.stage, "verified_widths": WIDTHS}
+            print(json.dumps(result))
         finally:
             browser.close()

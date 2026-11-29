@@ -1,4 +1,4 @@
-import { button, empty, facts, field, money, panel, table } from "./workspace-ui.js";
+import { button, empty, facts, field, money, node, panel, table } from "./workspace-ui.js";
 
 const has=(c,...roles)=>roles.some(role=>c.roles.includes(role));
 const vis={private:"仅自己与指定评审",company:"本法人",group:"集团内部"};
@@ -41,19 +41,48 @@ async function moves(ctx,route={}) {
 }
 
 async function moveDetails(ctx,path) {
-    const {move,contract,handover,signatures,actions}=await ctx.request(path);
-    const content=[panel("调任单 #"+move.id,facts([["状态",moveStates[move.state]],["生效日",move.effective_date],
-        ["原部门 / 岗位",move.source_department+" / "+move.from_position],["接收部门 / 岗位",move.target_department+" / "+move.to_position],
-        ["预留 FTE",move.reserved_fte/10000],["原任职记录",move.source_assignment_id],["生效任职记录",move.result?.assignment_id]]),
-        button("返回调任列表",()=>ctx.go({}))),panel("双方签核",table(["部门","签核人","说明","签核时间（UTC）"],signatures.map(s=>
-            [s.side==="source_manager"?"原部门":"接收部门",s.actor_id,s.notes,s.signed_at]),"尚未签核。"))];
+    const {move,contract,handover,signatures,actions,source,destination}=await ctx.request(path);
+    const effective=move.state==="effective";
+    const withdrawn=move.state==="withdrawn";
+    const cross=move.source_company_id!==move.company_id;
+    const date=node("time",move.effective_date,"move-date");
+    date.dateTime=move.effective_date;
+    const heading=panel("调任单 #"+move.id,node("p",moveStates[move.state],"badge"),
+        node("p",effective?"生效日":withdrawn?"原拟生效日":"拟生效日","muted"),date,
+        node("p","接收法人时区 · "+(destination?.timezone??ctx.company.timezone),"muted"),
+        facts([["预留 FTE",move.reserved_fte/10000],["原任职记录",move.source_assignment_id],["生效任职记录",move.result?.assignment_id]]),
+        button("返回调任列表",()=>ctx.go({})));
+    heading.classList.add("move-summary");
+    const positions=node("div",null,"move-positions");
+    positions.append(
+        panel("原任职",facts([["法人",source?.company??"#"+move.source_company_id],
+            ["部门",source?.department??"#"+move.source_department],["岗位",source?.position??"#"+move.from_position]])),
+        panel(effective?"生效任职":"目标任职",facts([["法人",destination?.company??"#"+move.company_id],
+            ["部门",destination?.department??"#"+move.target_department],["岗位",destination?.position??"#"+move.to_position]])),
+    );
+    const stages=node("ol",null,"move-stages");
+    const addStage=(title,status,...details)=>{
+        const item=node("li");
+        item.append(node("h3",title),node("span",status,"badge"),...details);
+        stages.append(item);
+    };
+    for (const [side,title] of [["source_manager","调出部门签核"],["target_manager","调入部门签核"]]) {
+        const signed=signatures.find(signature=>signature.side===side);
+        const details=signed?[node("p","签核账号 #"+signed.actor_id+" · "+signed.signed_at+" UTC"),node("p",signed.notes,"detail-text")]:[];
+        const pending=side==="target_manager"&&cross&&!contract?"待确认接收合同":"待签核";
+        addStage(title,signed?"已签核":withdrawn?"未签核 · 已撤回":pending,...details);
+    }
+    addStage("调出部门交接",handover?.completed_at?"已完成":withdrawn?"已撤回":handover?"待完成":"待指派",
+        ...(handover?[node("p","负责人 #"+handover.owner_id),node("p",handover.checklist,"detail-text"),
+            ...(handover.completed_at?[node("p",handover.completed_at+" UTC")]:[])]:[]));
+    addStage("调任生效",effective?"已生效":withdrawn?"已撤回":move.state==="scheduled"?"待办理生效":"待双方签核",
+        ...(effective?[node("p","任职记录 #"+move.result.assignment_id)]:[]));
+    const content=[heading,positions,panel("调任进度",stages)];
     if (contract) {
         const fields=[["合同编号",contract.reference],["生效日",move.effective_date],["终止日（不含）",contract.ends_before||"无固定期限"]];
-        if (contract.monthly_minor!=null) fields.push(["月薪",money(ctx.company,contract.monthly_minor)]);
+        if (contract.monthly_minor!=null) fields.push(["月薪",money(destination??ctx.company,contract.monthly_minor)]);
         content.push(panel("接收法人合同",facts(fields)));
     }
-    if (handover) content.push(panel("原部门交接",facts([["负责人",handover.owner_id],["交接清单",handover.checklist],
-        ["完成时间（UTC）",handover.completed_at||"待完成"]])));
     const options={
         "source-sign":["签核并分配交接",[num("交接负责人账号","owner_id"),notes("交接清单","checklist"),notes("原部门签核意见","notes")]],
         "target-sign":["接收部门签核",[notes("接收意见","notes")]],

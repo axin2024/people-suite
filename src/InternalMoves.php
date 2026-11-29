@@ -221,7 +221,27 @@ final class InternalMoves
         if ($target && $hr && $m['state']==='scheduled' && $today>=$m['effective_date']) $actions[]='apply';
         if (in_array('apply',$actions,true)) $actions[]='release-blocked';
         if ($m['result']!==null) $m['result']=json_decode($m['result'],true,flags:JSON_THROW_ON_ERROR);
-        return ['move'=>$m,'signatures'=>$signatures,'contract'=>$contract,'handover'=>$handover,'actions'=>$actions];
+        $source = $this->db->row(
+            'SELECT c.name AS company,d.name AS department,r.title AS position
+             FROM assignments a JOIN companies c ON c.group_id=a.group_id AND c.id=a.company_id
+             JOIN departments d ON d.group_id=a.group_id AND d.company_id=a.company_id AND d.id=a.department_id
+             JOIN position_revisions r ON r.group_id=a.group_id AND r.company_id=a.company_id AND r.position_id=a.position_id AND r.id=a.position_revision_id
+             WHERE a.group_id=? AND a.company_id=? AND a.id=?',
+            [$actor->groupId,$m['source_company_id'],$m['source_assignment_id']],
+        );
+        $destination = $this->db->row(
+            'SELECT c.name AS company,c.currency,c.timezone,d.name AS department,r.title AS position
+             FROM companies c JOIN departments d ON d.group_id=c.group_id AND d.company_id=c.id AND d.id=?
+             LEFT JOIN assignments a ON a.group_id=c.group_id AND a.company_id=c.id AND a.id=?
+             LEFT JOIN position_revisions r ON r.group_id=c.group_id AND r.company_id=c.id AND r.department_id=d.id
+                 AND r.position_id=? AND (r.id=a.position_revision_id OR (a.id IS NULL AND r.effective_from<=?
+                     AND (r.effective_until IS NULL OR r.effective_until>?) AND r.active=1))
+             WHERE c.group_id=? AND c.id=?',
+            [$m['target_department'],$m['result']['assignment_id'] ?? null,$m['to_position'],$m['effective_date'],$m['effective_date'],
+                $actor->groupId,$m['company_id']],
+        );
+        return ['move'=>$m,'signatures'=>$signatures,'contract'=>$contract,'handover'=>$handover,'actions'=>$actions,
+            'source'=>$source,'destination'=>$destination];
     }
 
     public function update(Access $actor,int $company,int $id,string $key,string $action,array $input): array

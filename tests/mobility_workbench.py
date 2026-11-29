@@ -134,6 +134,43 @@ def check_budget(page, origin, record, directory, approve):
         snapshot(page, directory, "finance-budget-approved")
 
 
+def check_performance_cost(origin, reader, hr, directory):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_MOVE_CHROME"))
+        for width, credentials in [(1366, reader), (390, reader), (390, hr)]:
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            try:
+                page.goto(origin)
+                for label, key in (("集团代码", "group"), ("邮箱", "email"), ("密码", "password")):
+                    page.get_by_label(label, exact=True).fill(credentials[key])
+                activate(page, button(page, "登录"), keyboard=True)
+                activate(page, button(page, "绩效周期"), keyboard=True)
+                cycle = page.get_by_role("row").filter(has_text="APRIL-REVIEW")
+                activate(page, cycle.get_by_role("button", name="查看周期"), keyboard=True)
+                activate(page, button(page, "查看绩效记录"), keyboard=True)
+                goals = page.get_by_role("heading", name="绩效目标", exact=True).locator("..")
+                actual = page.get_by_role("heading", name="绩效实绩", exact=True).locator("..")
+                for panel in (goals, actual):
+                    expect(panel.get_by_text("绩效期间 2026-04-01 至 2026-05-01（截止日不含）", exact=True)).to_be_visible()
+                expect(goals).to_contain_text("Service quality")
+                expect(actual).to_contain_text("Completed both training sessions")
+                expect(actual.get_by_role("cell", name="89", exact=True)).to_be_visible()
+                costs = page.get_by_role("heading", name="部门薪资成本", exact=True).locator("..")
+                if credentials is reader:
+                    activate(page, button(page, "查看部门成本"), keyboard=True)
+                    expect(costs).to_contain_text("¥4,500.00")
+                    expect(costs).to_contain_text("Finance")
+                    expect(costs).to_contain_text("2026-04-01 至 2026-05-01（截止日不含）")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    snapshot(page, directory, "performance-cost")
+                else:
+                    expect(costs).to_have_count(0)
+            finally:
+                page.context.close()
+        browser.close()
+    print(json.dumps({"stage": "performance-cost", "verified_widths": WIDTHS, "hr_only_hidden": True}))
+
+
 def apply_for_opening(page, record, directory):
     login(page, record, record["employee"], keyboard=True)
     activate(page, button(page, "内部人才市场"), keyboard=True)

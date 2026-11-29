@@ -1,4 +1,4 @@
-import { button, facts, field, node, panel, reference, table } from "./workspace-ui.js";
+import { button, facts, field, money, node, panel, reference, table } from "./workspace-ui.js";
 
 const phases = { goals: "制定目标", evaluation: "自评与主管评分", calibration: "校准", finalized: "已定稿" };
 const nextPhase = { goals: "开启评价", evaluation: "开启校准", calibration: "定稿并发布" };
@@ -81,18 +81,35 @@ async function participant(ctx, route, path) {
     const weight = (value) => (value / 100).toFixed(2) + "%";
     const confidential = isHr(ctx.company);
     const rationaleColumn = confidential ? ["校准或修订依据"] : [];
+    const evaluationPeriod = () => node("p", `绩效期间 ${cycle.starts_on} 至 ${cycle.ends_before}（截止日不含）`, "muted");
     const results = [
         panel(person.employee_name, facts([["工号", person.employee_code], ["任职编号", person.employment_id],
             ["周期", cycle.title], ["阶段", phases[cycle.state]], ["归属日", person.scope_on], ["参加人版本", person.version],
             ["目标确认时间", person.goal_confirmed_at]])),
-        panel("绩效目标", table(["目标代码", "名称", "达成标准", "权重"],
+        panel("绩效目标", evaluationPeriod(), table(["目标代码", "名称", "达成标准", "权重"],
             person.goals.map((item) => [item.code, item.title, item.target, weight(item.weight_bps)]), "暂无目标。")),
-        panel("员工自评", node("p", person.self_assessment ?? "暂无自评。", person.self_assessment ? "detail-text" : "muted")),
-        panel("评价与修订", table(["版本", "类型", "分数", "目标评分", "反馈", ...rationaleColumn, "决定编号", "登记时间"],
+        panel("绩效实绩", evaluationPeriod(), node("h3", "员工自评"),
+            node("p", person.self_assessment ?? "暂无自评。", person.self_assessment ? "detail-text" : "muted"),
+            node("h3", "评价与修订"), table(["版本", "类型", "分数", "目标评分", "反馈", ...rationaleColumn, "决定编号", "登记时间"],
             revisions.map((item) => [item.revision, revisionKinds[item.kind], item.score,
                 item.goal_scores?.map((goal) => goal.code + " " + goal.score).join("、"),
                 item.feedback, ...(confidential ? [item.rationale] : []), item.decision_ref, item.recorded_at]), "当前没有可查看的评价修订。")),
     ];
+    if (confidential && ctx.company.roles.includes("payroll_reviewer")) {
+        const output = node("div");
+        output.setAttribute("aria-live", "polite");
+        const pick = ctx.form([field("薪资账期", "month", {type: "month", value: person.scope_on.slice(0, 7)})],
+            [["show", "查看部门成本"]], async (_, body) => {
+                output.replaceChildren();
+                return ctx.request(path + "/department-costs?period_start=" + encodeURIComponent(body.month + "-01"));
+            }, (cost) => output.replaceChildren(facts([
+                ["部门", cost.department], ["绩效归属日", cost.scope_on],
+                ["成本统计期间", `${cost.period_start} 至 ${cost.period_end}（截止日不含）`],
+                ["已封账薪资成本", cost.closed_cost_minor === null ? "账期未封账" : money(cost, cost.closed_cost_minor)],
+                ["工资批次", cost.payroll_run_id],
+            ])));
+        results.push(panel("部门薪资成本", node("p", "取绩效归属日所在部门的整月薪资成本，包含该部门封账调整。", "muted"), pick, output));
+    }
     const submit = (action, body, key) => ctx.request(path + "/" + action, { ...body, version: person.version }, key);
     const updated = (message) => () => ctx.go(route, message);
     if (actions.includes("goals")) results.push(goalEditor(ctx, person.goals, submit, updated("绩效目标已保存。")));

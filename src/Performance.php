@@ -116,6 +116,33 @@ final class Performance
         return $this->db->transaction(fn (): array => $this->participantView($actor, $company, $cycle, $id), repeatableRead: true);
     }
 
+    public function departmentCosts(Access $actor, int $company, int $cycle, int $id, string $month): array
+    {
+        $actor->company($company, 'hr');
+        $actor->company($company, 'payroll_reviewer');
+        if (!str_ends_with($month, '-01')) {
+            throw new BusinessError(422, 'payroll_period_must_start_on_first_day');
+        }
+        return $this->db->transaction(function () use ($actor, $company, $cycle, $id, $month): array {
+            $scope = [$actor->groupId, $company];
+            $period = $this->cycle([...$scope, $cycle]);
+            $next = (new \DateTimeImmutable($month))->modify('+1 month')->format('Y-m-d');
+            if ($month >= $period['ends_before'] || $next <= $period['starts_on']) {
+                throw new BusinessError(422, 'performance_cost_month_outside_cycle');
+            }
+            $person = $this->participant([...$scope, $cycle, $id]);
+            $department = $this->db->row('SELECT d.id, d.name FROM assignments a
+                JOIN departments d ON d.id=a.department_id AND d.group_id=a.group_id AND d.company_id=a.company_id
+                WHERE a.group_id=? AND a.company_id=? AND a.id=?', [...$scope, $person['assignment_id']]);
+            $report = (new PayrollCosts($this->db))->closedCompanyMonth($actor, $company, $month);
+            $costs = array_column($report['departments'] ?? [], 'total_cost_minor', 'department_id');
+            return ['department' => $department['name'], 'scope_on' => $person['scope_on'],
+                'period_start' => $month, 'period_end' => $report['period_end'] ?? $next,
+                'payroll_run_id' => $report['run_id'] ?? null, 'currency' => $report['currency'] ?? null,
+                'closed_cost_minor' => $report === null ? null : ($costs[$department['id']] ?? 0)];
+        }, repeatableRead: true);
+    }
+
     private function participantView(Access $actor, int $company, int $cycle, int $id): array
     {
         $scope = [$actor->groupId, $company, $cycle];

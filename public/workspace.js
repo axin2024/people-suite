@@ -93,6 +93,7 @@ const errors = {
     approved_leave_cancellation_requires_review: "已批准的请假需由 HR 或直属主管销假。",
     invalid_performance_period: "绩效周期截止日须晚于开始日。",
     performance_scope_date_outside_cycle: "绩效归属日须在周期内。",
+    performance_cost_month_outside_cycle: "请选择与绩效周期重叠的薪资账期。",
     performance_requires_employee_and_manager: "该日任职需有关联员工账号和有效直属主管。",
     performance_cycle_incomplete: "当前阶段仍有待办或尚未加入参加人。",
     performance_cycle_conflict: "周期版本已更新，请刷新核对阶段。",

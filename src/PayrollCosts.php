@@ -57,6 +57,13 @@ final class PayrollCosts
             [$actor->groupId,$company,"$year-01-01",($year+1).'-01-01']);
     }
 
+    public function closedCompanyMonth(Access $actor, int $company, string $start): ?array
+    {
+        $actor->company($company, 'payroll_reviewer');
+        return $this->reports("r.group_id=? AND r.company_id=? AND r.period_start=? AND r.state IN ('closed','published')",
+            [$actor->groupId, $company, $start])[0] ?? null;
+    }
+
     private function reports(string $filter, array $parameters): array
     {
         $rows = $this->db->rows(

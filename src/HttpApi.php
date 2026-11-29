@@ -487,7 +487,7 @@ final class HttpApi
             };
         }
         if (!preg_match('#^performance/cycles/([0-9]{1,19})/participants/([0-9]{1,19})'
-            . '(?:/(goals|confirm-goals|self-assessment|evaluation|calibration|amendment))?$#D', $resource, $match)) {
+            . '(?:/(goals|confirm-goals|self-assessment|evaluation|calibration|amendment|department-costs))?$#D', $resource, $match)) {
             throw new BusinessError(404, 'route_not_found');
         }
         $cycle = Input::integer($match[1], 'cycle_id');
@@ -495,6 +495,9 @@ final class HttpApi
         $action = $match[3] ?? '';
         return match ($method . '/' . $action) {
             'GET/' => [200, $this->performance->view($actor, $company, $cycle, $participant)],
+            'GET/department-costs' => [200, $this->performance->departmentCosts(
+                $actor, $company, $cycle, $participant, Input::date($_GET['period_start'] ?? null, 'period_start'),
+            )],
             'POST/goals', 'POST/confirm-goals', 'POST/self-assessment' => [200, $this->performance->updateParticipant(
                 $actor, $company, $cycle, $participant, $action, $this->requestKey(), $input,
             )],

@@ -813,7 +813,7 @@ def payslip_inquiries(company, original, manager, receiving, target):
 
 def performance_cycle(admin, origin, company, credentials, employment_path, payroll_actors, attendance_actors):
     manager, employee, _ = attendance_actors
-    _, payroll_reviewer, _, other_employee, _, _, _ = payroll_actors
+    _, payroll_reviewer, _, other_employee, payroll_path, _, _ = payroll_actors
     successor_id, successor = create_login(admin, origin, company, credentials, "successor-manager", "manager")
     cycles = company + "/performance/cycles"
     spec = {"reference": "APRIL-REVIEW", "title": "April operations goals", "starts_on": "2026-04-01", "ends_before": "2026-05-01"}
@@ -911,14 +911,31 @@ def performance_cycle(admin, origin, company, credentials, employment_path, payr
     assert stale["error"] == "performance_participant_conflict" and stale["details"]["version"] == corrected["version"]
 
     admin.call(employment_path + "/manager", {"account_id": successor_id, "effective_from": "2026-04-20"}, key="manager-successor")
-    later = admin.call(cycles, {**spec, "reference": "LATER-REVIEW"}, key="later-performance", status=201)
+    later = admin.call(cycles, {**spec, "reference": "LATER-REVIEW", "ends_before": "2026-05-15"}, key="later-performance", status=201)
     later_path = f"{cycles}/{later['cycle_id']}"
-    admin.call(later_path + "/participants", {**membership, "scope_on": "2026-04-21"}, key="later-enrollment", status=201)
+    later_person = admin.call(later_path + "/participants", {**membership, "scope_on": "2026-04-21"}, key="later-enrollment", status=201)
     assert [cycle["id"] for cycle in manager.call(cycles)["cycles"]] == [created["cycle_id"]]
     assert [cycle["id"] for cycle in successor.call(cycles)["cycles"]] == [later["cycle_id"]]
     manager.call(later_path, status=404)
     successor.call(person, status=404)
     assert manager.call(person)["revisions"][-1]["score"] == 89
+    cost_path = person + "/department-costs?period_start="
+    for actor in (admin, employee, manager, payroll_reviewer):
+        actor.call(cost_path + "2026-04-01", status=404)
+    reader_id, reader = create_login(admin, origin, company, credentials, "performance-cost-reader", "payroll_reviewer")
+    admin.call(company + "/roles", {"account_id": reader_id, "role": "hr"})
+    closed = reader.call(cost_path + "2026-04-01")
+    assert closed == {"department": "Finance", "scope_on": "2026-04-16", "period_start": "2026-04-01",
+                      "period_end": "2026-05-01", "payroll_run_id": int(payroll_path.rsplit("/", 1)[1]),
+                      "currency": "CNY", "closed_cost_minor": 450000}
+    assert reader.call(cost_path + "2026-05-01", status=422)["error"] == "performance_cost_month_outside_cycle"
+    assert reader.call(cost_path + "2026-04-15", status=422)["error"] == "payroll_period_must_start_on_first_day"
+    open_month = reader.call(f"{later_path}/participants/{later_person['participant_id']}/department-costs?period_start=2026-05-01")
+    assert (open_month["period_end"], open_month["payroll_run_id"], open_month["closed_cost_minor"]) == ("2026-06-01", None, None)
+    if evidence_dir := os.getenv("HCM_PERFORMANCE_BROWSER_EVIDENCE"):
+        from mobility_workbench import check_performance_cost
+        check_performance_cost(origin, {**credentials, "email": "performance-cost-reader@example.test"},
+                               {**credentials, "email": "http-admin@example.test"}, Path(evidence_dir))
     return person, later_path, successor
 
 

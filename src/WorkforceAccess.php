@@ -103,24 +103,63 @@ final class WorkforceAccess
         if (in_array('hr', $roles, true)) {
             return 'hr';
         }
-        if (in_array('manager', $roles, true) && $this->db->row(
-            'SELECT 1 FROM reporting_lines r JOIN employments w
+        if (in_array('manager', $roles, true) && $this->reportingRanges($actor, $company, $employment, $day, $day)) {
+            return 'manager';
+        }
+        if ($selfAllowed && in_array('employee', $roles, true) && $this->ownsEmployment($actor, $company, $employment)) {
+            return 'employee';
+        }
+        throw new BusinessError(404, 'employment_not_found');
+    }
+
+    public function attendanceDays(Access $actor, int $company, int $employment, array $days): array
+    {
+        $roles = $actor->roles($company);
+        if (in_array('hr', $roles, true)) {
+            return array_fill_keys($days, 'hr');
+        }
+        $self = in_array('employee', $roles, true) && $this->ownsEmployment($actor, $company, $employment);
+        $ranges = in_array('manager', $roles, true)
+            ? $this->reportingRanges($actor, $company, $employment, $days[0], $days[array_key_last($days)])
+            : [];
+        $visible = [];
+        foreach ($days as $day) {
+            if ($self) {
+                $visible[$day] = 'employee';
+            }
+            foreach ($ranges as $range) {
+                if ($range['starts_on'] <= $day && ($range['ends_before'] === null || $range['ends_before'] > $day)
+                    && $range['effective_from'] <= $day && ($range['effective_until'] === null || $range['effective_until'] > $day)) {
+                    $visible[$day] = 'manager';
+                    break;
+                }
+            }
+        }
+        if (!$visible) {
+            throw new BusinessError(404, 'employment_not_found');
+        }
+        return $visible;
+    }
+
+    private function reportingRanges(Access $actor, int $company, int $employment, string $first, string $last): array
+    {
+        return $this->db->rows(
+            'SELECT w.starts_on, w.ends_before, r.effective_from, r.effective_until FROM reporting_lines r JOIN employments w
                ON w.group_id=r.group_id AND w.company_id=r.company_id AND w.id=r.employment_id
              WHERE r.group_id=? AND r.company_id=? AND r.employment_id=? AND r.manager_account_id=?
                  AND r.effective_from<=? AND (r.effective_until IS NULL OR r.effective_until>?)
                  AND w.starts_on<=? AND (w.ends_before IS NULL OR w.ends_before>?)',
-            [$actor->groupId, $company, $employment, $actor->accountId, $day, $day, $day, $day],
-        ) !== null) {
-            return 'manager';
-        }
-        if ($selfAllowed && in_array('employee', $roles, true) && $this->db->row(
+            [$actor->groupId, $company, $employment, $actor->accountId, $last, $first, $last, $first],
+        );
+    }
+
+    private function ownsEmployment(Access $actor, int $company, int $employment): bool
+    {
+        return $this->db->row(
             'SELECT 1 FROM employments w JOIN employees e ON e.group_id=w.group_id AND e.id=w.employee_id
              WHERE w.group_id=? AND w.company_id=? AND w.id=? AND e.account_id=?',
             [$actor->groupId, $company, $employment, $actor->accountId],
-        ) !== null) {
-            return 'employee';
-        }
-        throw new BusinessError(404, 'employment_not_found');
+        ) !== null;
     }
 
     public function attendanceDirectory(Access $actor, int $company, string $day, int $after): array

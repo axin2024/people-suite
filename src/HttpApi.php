@@ -606,6 +606,12 @@ final class HttpApi
         array $input,
     ): array {
         if ($method === 'GET' && $resource === 'shifts') {
+            if (isset($_GET['month'])) {
+                if (isset($_GET['workday'])) {
+                    throw new BusinessError(422, 'invalid_field', ['field' => 'workday']);
+                }
+                return [200, $this->attendance->monthlyRoster($actor, $company, $employment, $_GET['month'])];
+            }
             return [200, ['shifts' => $this->attendance->roster(
                 $actor, $company, $employment, Input::date($_GET['workday'] ?? null, 'workday'),
             )]];

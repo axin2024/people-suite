@@ -54,11 +54,102 @@ async function attendance(ctx, route = {}) {
     if (route.shift) return shiftDetail(ctx, current);
     if (route.leave) return leaveDetail(ctx, current, path);
     if (route.certify) return certifications(ctx, current, path);
+    if (route.monthly) return personMonth(ctx, current, path);
     return personDay(ctx, current, path);
 }
 
 function personHeader(route) {
     return panel(route.person.display_name, facts([["工号", route.person.employee_code], ["任职编号", route.person.id], ["工作日", route.on]]));
+}
+
+async function personMonth(ctx, route, path) {
+    const { on, person, month = on.slice(0, 7), list = false } = route;
+    const form = node("form", null, "actions date-picker");
+    const picker = field("月份", "month", { type: "month", value: month, min: "1000-01", max: "9999-12" });
+    const search = node("button", "查询月份", "subtle");
+    search.type = "submit";
+    form.append(picker, search);
+    form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        ctx.go({ ...route, month: new FormData(form).get("month") });
+    });
+    if (ctx.current()) {
+        ctx.tools(button("返回当日假勤", () => ctx.go({ on, person, month, list })));
+    }
+    let roster;
+    try {
+        roster = await ctx.request(`${path}/shifts?month=${encodeURIComponent(month)}`);
+    } catch (error) {
+        if (error.code !== "employment_not_found") throw error;
+        roster = { days: {}, shifts: [] };
+    }
+    const toggles = node("div", null, "actions roster-views");
+    toggles.setAttribute("role", "group");
+    toggles.setAttribute("aria-label", "班表视图");
+    for (const [value, label] of [[false, "月历视图"], [true, "列表视图"]]) {
+        const toggle = button(label, () => {
+            if (list !== value) ctx.go({ ...route, month, list: value });
+        });
+        toggle.setAttribute("aria-pressed", String(list === value));
+        toggles.append(toggle);
+    }
+    const selectDay = (day) => ctx.go({
+        on: day, person: { ...person, access_role: roster.days[day] }, month, list,
+    });
+    let content = empty("该月没有可查看的工作日。");
+    if (Object.keys(roster.days).length) {
+        content = list ? rosterList(ctx, route, roster, month) : rosterCalendar(month, roster, selectDay);
+    }
+    return [panel(person.display_name, form), panel(`${month} 班表`, toggles, content)];
+}
+
+function rosterList(ctx, route, { days, shifts }, month) {
+    if (!shifts.length) return empty("该月暂无可查看的班次。");
+    const list = node("ul", null, "roster-list");
+    for (const shift of shifts) {
+        const item = node("li");
+        const open = button("班次详情", () => ctx.go({
+            ...route, month, list: true, on: shift.workday, returnOn: route.on, shift: shift.id,
+            viewRole: days[shift.workday],
+        }));
+        open.setAttribute("aria-label", `${shift.workday} 班次详情 #${shift.id}`);
+        item.append(facts([
+            ["归属工作日", shift.workday],
+            ["开始时间", asTime(ctx.company, shift.starts_at)],
+            ["结束时间", asTime(ctx.company, shift.ends_at)],
+            ["状态", text(shift.state)],
+        ]), open);
+        list.append(item);
+    }
+    return list;
+}
+
+function rosterCalendar(month, { days, shifts }, selectDay) {
+    const counts = new Map();
+    for (const { workday } of shifts) counts.set(workday, (counts.get(workday) ?? 0) + 1);
+    const grid = node("div", null, "roster-calendar");
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", `${month} 月历`);
+    for (const label of ["一", "二", "三", "四", "五", "六", "日"]) {
+        grid.append(node("span", `周${label}`, "roster-weekday"));
+    }
+    const [year, monthNumber] = month.split("-").map(Number);
+    const blanks = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
+    for (let index = 0; index < blanks; index++) grid.append(node("span"));
+    const length = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+    for (let day = 1; day <= length; day++) {
+        const key = `${month}-${String(day).padStart(2, "0")}`;
+        if (!days[key]) {
+            grid.append(node("span", String(day), "roster-day muted"));
+            continue;
+        }
+        const count = counts.get(key) ?? 0;
+        const control = button(String(day), () => selectDay(key), "roster-day subtle");
+        if (count) control.append(node("small", `${count} 班`));
+        control.setAttribute("aria-label", `${key}，${count} 个班次`);
+        grid.append(control);
+    }
+    return grid;
 }
 
 async function personDay(ctx, route, path) {
@@ -70,6 +161,7 @@ async function personDay(ctx, route, path) {
     ]);
     if (ctx.current()) {
         ctx.tools(button("返回当日人员", () => ctx.go({ on })));
+        ctx.tools(button("查看班表月历", () => ctx.go({ ...route, monthly: true })));
         if (role === "hr") ctx.tools(button("考勤期间确认", () => ctx.go({ ...route, certify: true })));
     }
     const result = [
@@ -94,9 +186,19 @@ async function personDay(ctx, route, path) {
         }
     }
     if (role === "hr") {
+        const conflict = node("div", null, "actions");
         const shift = ctx.form([instant("班次开始", "starts_at"), instant("班次结束", "ends_at")],
-            [["schedule", "创建班次"]], (_, body, key) => ctx.request(`${path}/shifts`, { ...body, workday: on }, key),
-            (response) => ctx.go({ ...route, shift: response.shift_id }, "班次已创建。"));
+            [["schedule", "创建班次"]], (_, body, key) => {
+                conflict.replaceChildren();
+                return ctx.request(`${path}/shifts`, { ...body, workday: on }, key);
+            },
+            (response) => ctx.go({ ...route, shift: response.shift_id }, "班次已创建。"), (error) => {
+                const { id, workday } = error.details ?? {};
+                if (error.code === "shift_overlap" && id && workday) {
+                    conflict.append(button(`打开 ${workday} 的冲突班次 #${id}`, () =>
+                        ctx.go({ ...route, on: workday, returnOn: on, shift: id })));
+                }
+            });
         const grant = ctx.form([
             reference("假期类型代码", "kind"), number("额度分钟", "minutes", { max: 527040 }), reference("额度决定编号"),
         ], [["grant", "发放年度额度"]], (_, body, key) => ctx.request(`${path}/leave/grants`, { ...body, year: on.slice(0, 4) }, key),
@@ -109,22 +211,23 @@ async function personDay(ctx, route, path) {
             number("主管账号编号", "account_id"), date("汇报关系生效日", "effective_from", on),
         ], [["assign", "保存直属主管"]], (_, body, key) => ctx.request(`${path}/manager`, body, key),
         () => ctx.go(route, "直属主管已保存。"));
-        result.push(panel("新增班次", node("p", "时间需带时区偏移。夜班归属班次开始所在的工作日。", "muted"), shift),
+        result.push(panel("新增班次", node("p", "时间需带时区偏移。夜班归属班次开始所在的工作日。", "muted"), shift, conflict),
             panel("年度额度发放", grant), panel("员工账号与直属主管", relations, supervisor));
     }
     return result;
 }
 
 function backToDay(ctx, route) {
-    const { on, person } = route;
-    if (ctx.current()) ctx.tools(button("返回当日假勤", () => ctx.go({ on, person })));
+    const { on, person, month, list, monthly, returnOn } = route;
+    if (ctx.current()) ctx.tools(button(monthly ? "返回月度班表" : "返回当日假勤",
+        () => ctx.go({ on: returnOn ?? on, person, month, list, monthly })));
 }
 
 async function shiftDetail(ctx, route) {
     const path = `${ctx.base}/attendance/shifts/${route.shift}`;
     const { shift, attendance: status, punches } = await ctx.request(path);
     backToDay(ctx, route);
-    const role = route.person.access_role;
+    const role = route.viewRole ?? route.person.access_role;
     const issues = status.evidence.anomalies ?? [];
     const result = [
         personHeader(route),

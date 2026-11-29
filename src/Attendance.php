@@ -180,20 +180,51 @@ final class Attendance
     public function roster(Access $actor, int $company, int $employment, string $day): array
     {
         $this->workforce->visibility($actor, $company, $employment, $day, true);
+        $this->requireEmployment($actor, $company, $employment);
+        return $this->rosterDays($actor, $company, $employment, [$day]);
+    }
+
+    public function monthlyRoster(Access $actor, int $company, int $employment, mixed $month): array
+    {
+        if (!is_string($month) || !preg_match('/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/D', $month)) {
+            throw new BusinessError(422, 'invalid_date', ['field' => 'month']);
+        }
+        $first = new DateTimeImmutable($month . '-01', new DateTimeZone('UTC'));
+        $days = [];
+        for ($day = 1; $day <= (int) $first->format('t'); $day++) {
+            $days[] = sprintf('%s-%02d', $month, $day);
+        }
+        return $this->db->transaction(function () use ($actor, $company, $employment, $month, $days): array {
+            $visible = $this->workforce->attendanceDays($actor, $company, $employment, $days);
+            $this->requireEmployment($actor, $company, $employment);
+            return [
+                'month' => $month, 'days' => $visible,
+                'shifts' => $this->rosterDays($actor, $company, $employment, array_keys($visible)),
+            ];
+        }, repeatableRead: true);
+    }
+
+    private function requireEmployment(Access $actor, int $company, int $employment): void
+    {
         $exists = $this->db->row('SELECT id FROM employments WHERE group_id=? AND company_id=? AND id=?', [
             $actor->groupId, $company, $employment,
         ]);
         if ($exists === null) {
             throw new BusinessError(404, 'employment_not_found');
         }
+    }
+
+    private function rosterDays(Access $actor, int $company, int $employment, array $days): array
+    {
+        $placeholders = implode(', ', array_fill(0, count($days), '?'));
         return $this->db->rows(
-            'SELECT s.id, s.workday, s.starts_at, s.ends_at, v.state, v.worked_minutes, v.version, v.watermark
+            "SELECT s.id, s.workday, s.starts_at, s.ends_at, v.state, v.worked_minutes, v.version, v.watermark
              FROM shifts s JOIN attendance_versions v ON v.group_id=s.group_id AND v.company_id=s.company_id AND v.shift_id=s.id
-             WHERE s.group_id=? AND s.company_id=? AND s.employment_id=? AND s.workday=?
+             WHERE s.group_id=? AND s.company_id=? AND s.employment_id=? AND s.workday IN ($placeholders)
                AND v.version=(SELECT MAX(prev.version) FROM attendance_versions prev
                               WHERE prev.group_id=s.group_id AND prev.company_id=s.company_id AND prev.shift_id=s.id)
-             ORDER BY s.starts_at, s.id',
-            [$actor->groupId, $company, $employment, $day],
+             ORDER BY s.workday, s.starts_at, s.id",
+            [$actor->groupId, $company, $employment, ...$days],
         );
     }
 

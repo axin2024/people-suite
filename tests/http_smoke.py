@@ -212,6 +212,56 @@ def check_candidate_schedule(origin, credentials, interview_day, evidence):
     print("Recruiter rescheduled a candidate by keyboard and checked position, stage and the updated interview from a fresh phone session.")
 
 
+def check_monthly_roster(origin, credentials, shift, evidence):
+    from pathlib import Path
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_ROSTER_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 840}, timezone_id="Asia/Shanghai")
+            page.goto(origin)
+            for label, key in [("集团代码", "group"), ("邮箱", "email"), ("密码", "password")]:
+                page.get_by_label(label, exact=True).fill(credentials[key])
+            activate(page, button(page, "登录"), keyboard=True)
+            activate(page, button(page, "排班与假勤"), keyboard=True)
+            page.get_by_label("工作日", exact=True).fill("2026-04-15")
+            activate(page, button(page, "查询工作日"), keyboard=True)
+            activate(page, button(page, "查看假勤"), keyboard=True)
+            activate(page, button(page, "查看班表月历"), keyboard=True)
+            calendar = page.get_by_role("group", name="2026-04 月历")
+            expect(calendar.get_by_role("button", name="2026-04-15，1 个班次")).to_be_visible()
+            expect(calendar.get_by_role("button", name="2026-04-16，0 个班次")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            calendar.screenshot(path=Path(evidence) / f"roster-calendar-{width}.png")
+            activate(page, button(page, "列表视图"), keyboard=True)
+            expect(button(page, "列表视图")).to_have_attribute("aria-pressed", "true")
+            shift_link = button(page, f"2026-04-15 班次详情 #{shift}")
+            expect(shift_link).to_be_visible()
+            page.locator(".roster-list").screenshot(path=Path(evidence) / f"roster-list-{width}.png")
+            activate(page, shift_link, keyboard=True)
+            expect(page.get_by_role("heading", name=f"班次 {shift}", exact=True)).to_be_visible()
+            activate(page, button(page, "返回月度班表"), keyboard=True)
+            expect(button(page, "列表视图")).to_have_attribute("aria-pressed", "true")
+            activate(page, button(page, "月历视图"), keyboard=True)
+            activate(page, calendar.get_by_role("button", name="2026-04-16，0 个班次"), keyboard=True)
+            page.get_by_label("班次开始", exact=True).fill("2026-04-16T05:00:00+08:00")
+            page.get_by_label("班次结束", exact=True).fill("2026-04-16T08:00:00+08:00")
+            activate(page, button(page, "创建班次"), keyboard=True)
+            conflict = button(page, f"打开 2026-04-15 的冲突班次 #{shift}")
+            expect(conflict).to_be_visible()
+            conflict.screenshot(path=Path(evidence) / f"roster-conflict-{width}.png")
+            activate(page, conflict, keyboard=True)
+            expect(page.get_by_role("heading", name=f"班次 {shift}", exact=True)).to_be_visible()
+            activate(page, button(page, "返回当日假勤"), keyboard=True)
+            expect(page.get_by_role("heading", name="当日班次", exact=True)).to_be_visible()
+            expect(page.get_by_text("2026-04-16", exact=True)).to_be_visible()
+            page.close()
+        browser.close()
+    print("Monthly roster calendar, list, and cross-day conflict navigation passed at desktop and phone widths.")
+
+
 def create_login(admin, origin, company, credentials, name, role):
     email = f"{name}@example.test"
     account = admin.call(
@@ -266,7 +316,7 @@ def attendance_and_leave(admin, origin, credentials, company, employment):
     _, outsider = create_login(admin, origin, company, credentials, "other-manager", "manager")
     admin.call(employment + "/account", {"account_id": employee_id}, key="employee-link")
     admin.call(
-        employment + "/manager", {"account_id": manager_id, "effective_from": "2026-04-01"}, key="manager-link",
+        employment + "/manager", {"account_id": manager_id, "effective_from": "2026-04-10"}, key="manager-link",
     )
     talent = company + "/talent"
     assert employee.call(talent + "/skills/mine")["items"] == []
@@ -297,6 +347,20 @@ def attendance_and_leave(admin, origin, credentials, company, employment):
     assert admin.call(roster, {**night, "workday": "2026-04-16"}, key="wrong-workday", status=422)["error"] == "shift_must_start_on_workday"
     shift = admin.call(roster, night, key="night", status=201)
     assert admin.call(roster, night, key="overlap", status=409)["error"] == "shift_overlap"
+    for session, role, first_day in [(admin, "hr", 1), (manager, "manager", 10), (employee, "employee", 1)]:
+        month = session.call(roster + "?month=2026-04")
+        assert month["month"] == "2026-04"
+        assert month["days"] == {f"2026-04-{day:02}": role for day in range(first_day, 31)}
+        daily = session.call(roster + "?workday=2026-04-15")["shifts"]
+        other_day = session.call(roster + "?workday=2026-04-17")["shifts"]
+        assert other_day and month["shifts"] == daily + other_day
+        assert [(row["id"], row["version"]) for row in daily] == [(shift["shift_id"], shift["version"])]
+    outsider.call(roster + "?month=2026-04", status=404)
+    manager.call(roster + "?month=2026-03", status=404)
+    admin.call(roster + "?month=2026-13", status=422)
+    admin.call(roster + "?month=2026-04&workday=2026-04-15", status=422)
+    if evidence := os.getenv("HCM_ROSTER_EVIDENCE"):
+        check_monthly_roster(origin, credentials, shift["shift_id"], evidence)
     path = f"{company}/attendance/shifts/{shift['shift_id']}"
     manager.call(path)
     outsider.call(path, status=404)

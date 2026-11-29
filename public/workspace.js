@@ -235,6 +235,7 @@ async function paged(ctx, title, path, property, headers, cells, emptyText, opti
 }
 
 const pages = [
+    { id: "my-work", label: "我的事项", allow: (c) => c.archive || c.roles.includes("employee"), load: myWork },
     ...employmentPages,
     ...recruitmentPages,
     ...workforcePages,
@@ -405,6 +406,27 @@ function blockerTable(items) {
         blockerKinds[row.kind] ?? row.kind, row.code ? (taskNames[row.code] ?? row.label) : `#${row.id}${row.workday ? " · " + row.workday : ""}`,
         roles[row.owner_role] ?? "—",
     ]), "当前没有阻塞办结的事项。");
+}
+
+async function myWork(ctx) {
+    const data = await ctx.request(`${ctx.base}/employee/workbench`);
+    const requests = node("ul", null, "my-work-list");
+    for (const row of data.requests) {
+        const item = node("li");
+        item.append(button(`${requestKinds[row.kind] ?? row.kind} · ${row.reference}`, () => ctx.navigate("requests", row.id)));
+        requests.append(item);
+    }
+    const tasks = node("ul", null, "my-work-list");
+    for (const row of data.handover_tasks) {
+        const item = node("li");
+        item.append(button(`${taskNames[row.code] ?? row.label} · ${row.reference}`, () => ctx.navigate("offboarding", row.case_id)),
+            node("p", `${roles[row.owner_role] ?? row.owner_role} · 离职生效日 ${row.ends_before}`));
+        tasks.append(item);
+    }
+    return [
+        panel("待处理的个人申请", data.requests.length ? requests : empty("当前没有待处理的个人申请。")),
+        panel("待确认的交接事项", data.handover_tasks.length ? tasks : empty("当前没有待确认的交接事项。")),
+    ];
 }
 
 async function departures(ctx, caseId) {

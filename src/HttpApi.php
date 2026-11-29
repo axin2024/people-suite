@@ -506,6 +506,12 @@ final class HttpApi
 
     private function employeeRoute(string $method, string $resource, Access $actor, int $company, array $input): array
     {
+        if ($method === 'GET' && $resource === 'employee/workbench') {
+            return [200, [
+                'requests' => $this->employeeServices->myRequests($actor, $company, 0, pendingOnly: true),
+                'handover_tasks' => $this->offboarding->myPendingTasks($actor, $company),
+            ]];
+        }
         if ($method === 'GET' && $resource === 'employee/me') {
             return [200, $this->employeeServices->profile($actor, $company, $_GET['on'] ?? null)];
         }

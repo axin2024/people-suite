@@ -991,6 +991,40 @@ def publish_exit_payroll(admin, maker, reviewer, company, employment_path, rule,
     return path, payslip["id"]
 
 
+def check_my_work(origin, credentials, company, evidence):
+    from pathlib import Path
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_MY_WORK_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 840})
+            page.goto(origin)
+            for label, value in [("集团代码", credentials["group"]), ("邮箱", "worker@example.test"), ("密码", credentials["password"])]:
+                page.get_by_label(label, exact=True).fill(value)
+            activate(page, button(page, "登录"), keyboard=True)
+            page.get_by_label("当前法人").select_option(company.rsplit("/", 1)[1])
+            expect(button(page, "我的事项")).to_have_attribute("aria-current", "page")
+            view = page.locator("#view")
+            expect(view.get_by_role("heading")).to_have_text(["待处理的个人申请", "待确认的交接事项"])
+            expect(view.get_by_role("listitem")).to_have_count(6)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            view.screenshot(path=Path(evidence) / f"my-work-{width}.png")
+
+            activate(page, button(page, "任职证明 · EXIT-SERVICE-PROOF"), keyboard=True)
+            expect(view.get_by_role("heading", name="申请详情")).to_be_visible()
+            expect(view.get_by_text("EXIT-SERVICE-PROOF", exact=True)).to_be_visible()
+            activate(page, button(page, "我的事项"), keyboard=True)
+            activate(page, button(page, "Work laptop 06 · EXIT-CASE-1"), keyboard=True)
+            expect(view.get_by_role("heading", name="交接清单")).to_be_visible()
+            expect(view.get_by_text("EXIT-CASE-1", exact=True)).to_be_visible()
+            expect(view.get_by_role("cell", name="Work laptop 06")).to_be_visible()
+            page.close()
+        browser.close()
+    print("Employee requests and pending handovers pinned and reachable by keyboard at desktop and phone widths.")
+
+
 def departure(admin, origin, credentials, company, worker, employment, source_company):
     old_id, old_manager = create_login(admin, origin, company, credentials, "handover-former-manager", "manager")
     new_id, manager = create_login(admin, origin, company, credentials, "handover-current-manager", "manager")
@@ -1046,6 +1080,17 @@ def departure(admin, origin, credentials, company, worker, employment, source_co
     assert [task["code"] for task in reviewer.call(active)["tasks"]] == ["PAYROLL"]
     assert len(worker.call(active)["tasks"]) == 5 and "reason" not in worker.call(active)["case"]
     assert {item["kind"] for item in admin.call(active)["blockers"]} == {"task", "employee_request", "leave", "shift", "payslip_inquiry"}
+    workbench = company + "/employee/workbench"
+    pinned = worker.call(workbench)
+    assert [row["id"] for row in pinned["requests"]] == [request["request_id"]]
+    assert {task["case_id"] for task in pinned["handover_tasks"]} == {case["case_id"]}
+    assert {task["code"] for task in pinned["handover_tasks"]} == {"HANDOVER", "ACCESS", "EQUIPMENT", "PAYROLL", "LAPTOP-06"}
+    assert all(set(task) == {"case_id", "reference", "ends_before", "code", "label", "owner_role"} for task in pinned["handover_tasks"])
+    assert outsider.call(workbench) == {"requests": [], "handover_tasks": []}
+    assert worker.call(source_company + "/employee/workbench") == {"requests": [], "handover_tasks": []}
+    manager.call(workbench, status=404)
+    if evidence := os.getenv("HCM_MY_WORK_EVIDENCE"):
+        check_my_work(origin, credentials, company, evidence)
     for url, body, key in (
         (employee_path, {**cert, "reference": "FROZEN-CASE"}, "frozen-request"),
         (path + "/leave", {**leave, "reference": "FROZEN-LEAVE"}, "frozen-leave"),
@@ -1073,6 +1118,8 @@ def departure(admin, origin, credentials, company, worker, employment, source_co
     blocked = admin.call(active + "/complete", completion, key="complete-exit", status=409)
     assert blocked["error"] == "offboarding_clearance_incomplete"
     assert blocked["details"]["blockers"] == [{"kind": "task", "code": "LAPTOP-06", "label": "Work laptop 06", "owner_role": "hr"}]
+    remaining = worker.call(workbench)
+    assert remaining["requests"] == [] and [task["code"] for task in remaining["handover_tasks"]] == ["LAPTOP-06"]
     assert admin.call(path + "?on=2026-05-16")["effective_from"] == "2026-04-25"
     device = {"version": version, "decision_ref": "EXIT-LAPTOP-06", "evidence": "Registered device was returned"}
     manager.call(active + "/tasks/LAPTOP-06/confirm", device, key="forbidden-asset", status=404)
@@ -1092,6 +1139,7 @@ def departure(admin, origin, credentials, company, worker, employment, source_co
     assert worker.call(active)["case"]["state"] == "completed"
     assert worker.call(cert_path)["outcome"]["starts_on"] == "2026-04-25"
     assert len(worker.call(company + "/employee/requests")["requests"]) == 1
+    assert worker.call(workbench) == {"requests": [], "handover_tasks": []}
     assert worker.call(inquiry_path)["inquiries"][0]["state"] == "acknowledged"
     assert {item["id"] for item in worker.call("/api/companies")["companies"]} == {int(company.rsplit("/", 1)[1]), int(source_company.rsplit("/", 1)[1])}
     worker.call(april, status=404)

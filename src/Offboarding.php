@@ -99,6 +99,22 @@ final class Offboarding
         );
     }
 
+    public function myPendingTasks(Access $actor, int $company): array
+    {
+        if (!$actor->employeeRecords($company)) {
+            return [];
+        }
+        return $this->db->rows(
+            "SELECT c.id AS case_id, c.reference, c.ends_before, t.code, t.label, t.owner_role
+             FROM offboarding_cases c JOIN offboarding_tasks t
+               ON t.group_id=c.group_id AND t.company_id=c.company_id AND t.case_id=c.id
+             WHERE c.group_id=? AND c.company_id=? AND c.employee_account_id=?
+               AND c.state='in_progress' AND t.confirmed_at IS NULL
+             ORDER BY c.ends_before, c.id, t.code LIMIT 100",
+            [$actor->groupId, $company, $actor->accountId],
+        );
+    }
+
     public function detail(Access $actor, int $company, int $case): array
     {
         $scope = [$actor->groupId, $company, $case];

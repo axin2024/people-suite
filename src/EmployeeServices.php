@@ -96,12 +96,13 @@ final class EmployeeServices
         );
     }
 
-    public function myRequests(Access $actor, int $company, int $after): array
+    public function myRequests(Access $actor, int $company, int $after, bool $pendingOnly = false): array
     {
         $current = $actor->employeeRecords($company);
+        $pending = $pendingOnly ? " AND r.state='pending'" : '';
         $rows = $this->db->rows(
             'SELECT ' . self::REQUEST_COLUMNS . ' FROM employee_requests r
-             WHERE r.group_id=? AND r.company_id=? AND r.employee_account_id=? AND r.id>?
+             WHERE r.group_id=? AND r.company_id=? AND r.employee_account_id=? AND r.id>?' . $pending . '
                AND (? OR EXISTS (SELECT 1 FROM archived_employment_access x WHERE x.group_id=r.group_id AND x.company_id=r.company_id
                  AND x.employment_id=r.employment_id AND x.account_id=r.employee_account_id)) ORDER BY r.id LIMIT 100',
             [$actor->groupId, $company, $actor->accountId, $after, (int) $current],

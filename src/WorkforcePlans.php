@@ -112,11 +112,15 @@ final class WorkforcePlans
         return array_values($entries);
     }
 
-    public function comparison(Access $actor,int $company,int $id): array
+    public function comparison(Access $actor,int $company,int $id,?int $compare=null): array
     {
-        return $this->db->transaction(function () use ($actor,$company,$id) {
+        return $this->db->transaction(function () use ($actor,$company,$id,$compare) {
             $plan=$this->detail($actor,$company,$id);
             $year=$plan['plan_year'];
+            $other=$compare===null?null:$this->detail($actor,$company,$compare);
+            if ($other!==null && $other['plan_year']!==$year) {
+                throw new BusinessError(422,'scenario_year_mismatch');
+            }
             $scope=[$actor->groupId,$company];
             $months='WITH RECURSIVE months AS (SELECT CAST(? AS DATE) month_start,1 n UNION ALL
                 SELECT DATE_ADD(month_start,INTERVAL 1 MONTH),n+1 FROM months WHERE n<12) ';
@@ -137,6 +141,7 @@ final class WorkforcePlans
                     'planned_fte_bp'=>0,'planned_cost_minor'=>0,'capacity_bp'=>0,'occupied_bp'=>0,'closed_cost_minor'=>null,'payroll_run_id'=>null],$value);
             };
             foreach ($plan['months'] as $r) $put($r['department_id'],$r['period_start'],['planned_fte_bp'=>$r['monthly_fte_bp'],'planned_cost_minor'=>$r['cost_minor']]);
+            foreach ($other['months'] ?? [] as $r) $put($r['department_id'],$r['period_start'],['compare_fte_bp'=>$r['monthly_fte_bp'],'compare_cost_minor'=>$r['cost_minor']]);
             foreach ($filled as $r) $put($r['department_id'],$r['period_start'],['occupied_bp'=>(int)$r['occupied_bp']]);
             foreach ($capacity as $r) $put($r['department_id'],$r['period_start'],['capacity_bp'=>(int)$r['capacity_bp']]);
             foreach ((new PayrollCosts($this->db))->closedForPlanning($actor,$company,$year) as $run) {
@@ -153,9 +158,16 @@ final class WorkforcePlans
                 $row['vacant_bp']=max(0,$row['capacity_bp']-$row['occupied_bp']);
                 $row['variance_fte_bp']=$row['occupied_bp']-$row['planned_fte_bp'];
                 $row['variance_cost_minor']=$row['closed_cost_minor']===null?null:$row['closed_cost_minor']-$row['planned_cost_minor'];
+                if ($other!==null) {
+                    $row['compare_fte_bp']??=0;
+                    $row['compare_cost_minor']??=0;
+                }
             }
+            unset($row);
             ksort($rows);
-            return ['scenario_id'=>$id,'year'=>$year,'currency'=>$plan['currency'],'months'=>array_values($rows)];
+            $result=['scenario_id'=>$id,'year'=>$year,'currency'=>$plan['currency'],'months'=>array_values($rows)];
+            if ($other!==null) $result['comparison']=array_diff_key($other,['months'=>true]);
+            return $result;
         },repeatableRead:true);
     }
 

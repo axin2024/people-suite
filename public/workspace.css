@@ -85,6 +85,15 @@ button.danger { color: var(--warning); }
 .panel .table { margin-inline: -1.2rem; }
 .panel .table:last-child { margin-bottom: -1.2rem; }
 .table { width: auto; overflow-x: auto; }
+.variance-button { display: grid; gap: .3rem; min-width: 5rem; }
+.variance-track { display: block; height: .28rem; background: var(--line); border-radius: .2rem; }
+.variance-bar { display: block; height: 100%; background: var(--green); border-radius: inherit; }
+.variance-negative { background: var(--warning); }
+@media (max-width: 520px) {
+    .planning-comparison :is(th, td):nth-child(-n+5) { padding-inline: .4rem; }
+    .planning-comparison :is(th, td):first-child { max-width: 5rem; overflow-wrap: anywhere; white-space: normal; }
+    .planning-comparison :is(th, td):nth-child(n+3):nth-child(-n+5) { min-width: 3.65rem; max-width: 3.65rem; white-space: normal; }
+}
 .candidate-proof { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
 .candidate-name span, .candidate-proof span { display: block; }
 .candidate-comparison > table > :is(thead, tbody) > tr > :is(th, td) { vertical-align: top; white-space: normal; overflow-wrap: anywhere; }

@@ -8,6 +8,7 @@ import http.cookiejar
 import io
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import subprocess
@@ -1418,16 +1419,36 @@ def run(origin, group):
                     f"FIN-APR,{finance},2026-04-16,2026-05-01,10000,300000\n")
     historical_plan = admin.call(plan_url, {"year": 2026, "code": "COST", "name": "April costs",
                                            "previous_revision": 0, "csv": csv_baseline}, key="april-cost-plan", status=201)
+    reviewed_plan = admin.call(plan_url, {"year": 2026, "code": "COST", "name": "April costs",
+        "previous_revision": 1, "entries": [{"reference": "OPS-APR", "department_id": department_id,
+            "effective_from": "2026-04-01", "ends_before": "2026-05-01", "fte_bp": 5000, "monthly_cost_minor": 200000}]},
+        key="april-cost-revised", status=201)
+    plan_detail = f"{plan_url}/{historical_plan['scenario_id']}/variance"
     actuals = admin.call(f"{plan_url}/{historical_plan['scenario_id']}/variance")["months"]
     april = {r["department_id"]: r for r in actuals if r["period_start"] == "2026-04-01"}
     assert [april[d]["closed_cost_minor"] for d in (department_id, finance)] == [450000, 450000]
     assert [april[d]["occupied_bp"] for d in (department_id, finance)] == [0, 10000]
     assert april[department_id]["variance_cost_minor"] == 50000
     assert april[finance]["variance_cost_minor"] == 450000 - april[finance]["planned_cost_minor"]
+    paired = admin.call(plan_detail + f"?compare={reviewed_plan['scenario_id']}")
+    assert (paired["scenario_id"], paired["comparison"]["scenario_id"], paired["comparison"]["revision"]) == (
+        historical_plan["scenario_id"], reviewed_plan["scenario_id"], 2)
+    paired_april = {row["department_id"]: row for row in paired["months"] if row["period_start"] == "2026-04-01"}
+    assert paired_april[department_id] == {**april[department_id], "compare_fte_bp": 5000, "compare_cost_minor": 200000}
+    assert paired_april[finance] == {**april[finance], "compare_fte_bp": 0, "compare_cost_minor": 0}
+    assert admin.call(plan_detail + f"?compare={original['scenario_id']}", status=422)["error"] == "scenario_year_mismatch"
+    recruiter.call(plan_detail + f"?compare={reviewed_plan['scenario_id']}", status=404)
     moves = admin.call(company + "/workforce/movements?period=2026-04-01")
     counts = {d["department_id"]: d for d in moves["departments"]}
     assert counts[department_id]["external_fills"] == 1 and counts[department_id]["assignments_ended"] == 1
     assert counts[finance]["internal_fills"] == 1 and counts[finance]["internal_fill_rate"] == 1
+    by_position = {r["department_id"]: r for r in moves["positions"]}
+    ops_position, finance_position = by_position[department_id], by_position[finance]
+    assert (ops_position["position_id"], ops_position["external_fills"], ops_position["transfer_out"], ops_position["separations"]) == (position_id, 1, 1, 0)
+    assert (finance_position["internal_fills"], finance_position["external_fills"]) == (1, 0)
+    if evidence_dir := os.getenv("HCM_PLANNING_BROWSER_EVIDENCE"):
+        from mobility_workbench import check_planning
+        check_planning(origin, credentials, company_id, paired, ops_position, Path(evidence_dir))
     performance_cycle(admin, origin, company, credentials, employment_path, original_payroll, actors)
     certificate_path, certificate = employee_services(admin, company, employee["employment_id"], original_payroll, actors[0], department_id)
 

@@ -1,4 +1,4 @@
-import { button, facts, field, money, panel, reference, table, today } from "./workspace-ui.js";
+import { button, facts, field, money, node, panel, reference, table, today } from "./workspace-ui.js";
 
 const has = (company, ...roles) => roles.some((role) => company.roles.includes(role));
 const number = (label,name,value,min=1,max) => field(label,name,{type:"number",value,min,max});
@@ -22,6 +22,7 @@ async function movementReport(ctx,route={}) {
     const result=await ctx.request(ctx.base+"/workforce/movements?period="+encodeURIComponent(period+"-01"));
     const currentDepartments=result.departments.filter(row=>!route.department||row.department_id===route.department);
     const vacancies=result.vacancies.filter(row=>!route.department||row.department_id===route.department);
+    const positions=result.positions.filter(row=>!route.department||row.department_id===route.department);
     const select=ctx.form([field("报告月份","period",{type:"month",value:period})],[["view","查看月份"]],async (_,b)=>b.period,p=>ctx.go({...route,period:p}));
     const context=panel("报告月份",select,facts([["部门",route.department?currentDepartments[0]?.department??"#"+route.department:"全部"],
         ["数据截至",result.as_of]]));
@@ -29,6 +30,9 @@ async function movementReport(ctx,route={}) {
     return [context,
         panel("实际任职变动",table(["部门","内部到岗","外部入职","原任职结束","内部填补率","内部岗位空缺天数"],currentDepartments.map(r=>
             [r.department,r.internal_fills,r.external_fills,r.assignments_ended,r.internal_fill_rate==null?"—":(r.internal_fill_rate*100).toFixed(2)+"%",r.vacant_days]))),
+        panel("岗位变动来源",node("p","按生效日期统计。调任在原岗位结束一条任职，在新岗位开始另一条任职。"),
+            table(["岗位","岗位编号","外部入职","内部到岗","调出或任职更换","离职","其他任职结束"],positions.map(r=>
+                [r.title,r.position_id,r.external_fills,r.internal_fills,r.transfer_out,r.separations,r.other_ended]))),
         panel("空缺天数明细",table(["岗位","空缺起日","截止日（不含）","本月天数"],vacancies.map(r=>[r.title,r.from,r.ends_before,r.vacant_days])))];
 }
 
@@ -36,34 +40,55 @@ async function planning(ctx, route={}) {
     const url=ctx.base+"/workforce/scenarios";
     if (route?.id) {
         const plan=await ctx.request(url+"/"+route.id);
-        const actual=await ctx.request(url+"/"+route.id+"/variance");
-        const other=route.compare ? await ctx.request(url+"/"+route.compare) : null;
-        const key=(row)=>row.department_id+"/"+row.period_start;
+        const varianceUrl=url+"/"+route.id+"/variance";
+        const actual=await ctx.request(varianceUrl+(route.compare?"?compare="+encodeURIComponent(route.compare):""));
+        const other=actual.comparison;
         const period=route.period??"all";
         const inMonth=row=>period==="all"||row.period_start.slice(0,7)===period;
-        const departments=new Map(actual.months.map(row=>[row.department_id,row.department]));
         const months=Array.from({length:12},(_,index)=>plan.plan_year+"-"+String(index+1).padStart(2,"0"));
         const selectMonth=ctx.form([field("查看月份","period",{choices:[["all","全年"],...months.map(p=>[p,p])],value:period})],
             [["show","应用月份"]],async (_,b)=>b.period,p=>ctx.go({...route,period:p}));
-        const comparison=new Map(other?.months.map((r)=>[key(r),r]));
-        const planned=new Map(plan.months.map((r)=>[key(r),r]));
-        const rows=[...new Set([...planned.keys(),...comparison.keys()])].sort().flatMap((k)=>{
-            const a=planned.get(k), b=comparison.get(k), r=a??b;
-            if (!inMonth(r)) return [];
-            return [[departments.get(r.department_id)??"#"+r.department_id,r.period_start.slice(0,7),fte(a?.monthly_fte_bp??0),money(plan,a?.cost_minor??0),
-                ...(other?[fte(b?.monthly_fte_bp??0),money(other,b?.cost_minor??0),fte((a?.monthly_fte_bp??0)-(b?.monthly_fte_bp??0)),
-                    plan.currency===other.currency?money(plan,(a?.cost_minor??0)-(b?.cost_minor??0)):"—"]:[])]];
-        });
         const compare=ctx.form([number("同年度对比情景编号","id",route.compare)],[["compare","比较"]],
             async (_,body)=>{const b=await ctx.request(url+"/"+body.id);if (b.plan_year!==plan.plan_year) throw new Error("请选择同年度情景。");return b;},
             (b)=>ctx.go({...route,compare:b.scenario_id}));
-        return [panel(plan.name,facts([["情景编号",plan.scenario_id],["年度",plan.plan_year],["修订",plan.revision],["对比情景",other?.name]]),
-            compare,selectMonth,button("返回情景目录",()=>ctx.go({}))),panel("月末编制与月度成本",table(["部门","月份",plan.name+"（FTE）",plan.name+"计划成本",
-                ...(other?[other.name+"（FTE）",other.name+"计划成本","本情景减对比（FTE）","本情景减对比（成本）"]:[])],rows)),
-            panel("计划与实际任职、封账成本",table(["部门","月份","计划 FTE","预算岗位 FTE","已任职 FTE","空缺 FTE","实际减计划（FTE）","已封账成本","成本偏差","工资批次","来源"],
-                actual.months.filter(inMonth).map(r=>[r.department,r.period_start.slice(0,7),fte(r.planned_fte_bp),fte(r.capacity_bp),fte(r.occupied_bp),fte(r.vacant_bp),fte(r.variance_fte_bp),
-                    money(actual,r.closed_cost_minor),money(actual,r.variance_cost_minor),r.payroll_run_id,
-                    button("查看人员变动",()=>ctx.navigate("monthly-mobility",{period:r.period_start.slice(0,7),department:r.department_id,scenario:route}))])))];
+        const visible=actual.months.filter(inMonth);
+        const maxVariance=visible.reduce((largest,r)=>Math.max(largest,Math.abs(r.variance_fte_bp)),1);
+        const signedFte=(bp)=>(bp>0?"+":"")+fte(bp);
+        const rows=visible.map(r=>{
+            const rowPeriod=r.period_start.slice(0,7);
+            const variance=button(signedFte(r.variance_fte_bp)+" FTE",()=>
+                ctx.navigate("monthly-mobility",{period:rowPeriod,department:r.department_id,scenario:route}),"subtle variance-button");
+            variance.setAttribute("aria-label",`${r.department} ${rowPeriod} 人数偏差 ${signedFte(r.variance_fte_bp)} FTE，查看岗位变动`);
+            const track=node("span",null,"variance-track");
+            const bar=node("span",null,"variance-bar");
+            bar.style.width=(Math.abs(r.variance_fte_bp)/maxVariance*100)+"%";
+            if (r.variance_fte_bp<0) bar.classList.add("variance-negative");
+            track.setAttribute("aria-hidden","true");
+            track.append(bar);
+            variance.append(track);
+            return [r.department,rowPeriod,fte(r.planned_fte_bp),
+                ...(other?[fte(r.compare_fte_bp),signedFte(r.planned_fte_bp-r.compare_fte_bp)]:[]),
+                fte(r.occupied_bp),fte(r.vacant_bp),money(actual,r.closed_cost_minor),variance,fte(r.capacity_bp),
+                money(plan,r.planned_cost_minor),...(other?[money(other,r.compare_cost_minor),
+                    plan.currency===other.currency?money(plan,r.planned_cost_minor-r.compare_cost_minor):"—"]:[]),
+                money(actual,r.variance_cost_minor),r.payroll_run_id];
+        });
+        const matrix=table(["部门","月份",`本方案 R${plan.revision} FTE`,
+            ...(other?[`对比方案 R${other.revision} FTE`,"两方案差（FTE）"]:[]),
+            "已任职 FTE","空缺 FTE","已封账成本","实际减计划（FTE）","预算岗位 FTE","本方案计划成本",
+            ...(other?["对比方案计划成本","两方案成本差"]:[]),"成本偏差","工资批次"],rows);
+        if (matrix.classList.contains("table")) {
+            if (other) matrix.classList.add("planning-comparison");
+            matrix.tabIndex=0;
+            matrix.setAttribute("role","region");
+            matrix.setAttribute("aria-label","部门月度编制与成本明细");
+        }
+        return [panel(plan.name,facts([["情景编号",plan.scenario_id],["年度",plan.plan_year],["修订",plan.revision],
+            ["对比情景",other&&`${other.name} #${other.scenario_id} · R${other.revision}`]]),
+            compare,selectMonth,button("返回情景目录",()=>ctx.go({}))),
+            panel("月末编制与月度成本",
+                node("p","人数取月末全职当量。空缺为预算岗位减已任职，最低为零。点人数偏差可查询该月岗位变动。"),
+                node("p","金额按所列月份统计。成本偏差为实际已封账薪资成本减本方案计划成本。未封账显示 —。两方案差为本方案减对比方案。"),matrix)];
     }
     const result=[await ctx.list("已发布情景",url,"scenarios",["编号","名称","年度","修订",""],r=>
         [r.id,r.name,r.plan_year,r.revision,button("查看与比较",()=>ctx.go({id:r.id}))],"尚未发布年度情景。")];

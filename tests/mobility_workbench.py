@@ -53,6 +53,57 @@ def snapshot(page, directory, label):
         page.screenshot(path=directory / f"{label}-{page.viewport_size['width']}.png", full_page=True)
 
 
+def check_planning(origin, credentials, company_id, paired, position, directory):
+    payroll_run = next(row["payroll_run_id"] for row in paired["months"]
+                       if row["department_id"] == position["department_id"] and row["period_start"] == "2026-04-01")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_MOVE_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 920})
+            try:
+                page.goto(origin)
+                for label, key in (("集团代码", "group"), ("邮箱", "email"), ("密码", "password")):
+                    page.get_by_label(label, exact=True).fill(credentials[key])
+                activate(page, button(page, "登录"), keyboard=True)
+                expect(page.get_by_label("当前法人")).to_have_value(str(company_id))
+                activate(page, button(page, "年度编制情景"), keyboard=True)
+                source = page.get_by_role("row").filter(has=page.get_by_role("cell", name=str(paired["scenario_id"]), exact=True))
+                activate(page, source.get_by_role("button", name="查看与比较"), keyboard=True)
+                page.get_by_label("查看月份", exact=True).select_option("2026-04")
+                activate(page, button(page, "应用月份"), keyboard=True)
+                page.get_by_label("同年度对比情景编号", exact=True).fill(str(paired["comparison"]["scenario_id"]))
+                activate(page, button(page, "比较"), keyboard=True)
+                matrix = page.get_by_role("region", name="部门月度编制与成本明细")
+                expect(matrix.get_by_role("columnheader", name="对比方案 R2 FTE", exact=True)).to_be_visible()
+                operations = matrix.get_by_role("row").filter(has=page.get_by_role("cell", name="Operations", exact=True))
+                expect(operations.get_by_role("cell")).to_have_text([
+                    "Operations", "2026-04", "1", "0.5", "+0.5", "0", "1", "¥4,500.00", "-1 FTE", "1",
+                    "¥4,000.00", "¥2,000.00", "¥2,000.00", "¥500.00", str(payroll_run),
+                ])
+                variance = operations.get_by_role("button", name="Operations 2026-04 人数偏差 -1 FTE，查看岗位变动", exact=True)
+                assert variance.locator(".variance-bar").evaluate("bar => bar.getBoundingClientRect().width > 0")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                edge = matrix.bounding_box()
+                difference = matrix.get_by_role("columnheader", name="两方案差（FTE）", exact=True).bounding_box()
+                assert difference["x"] + difference["width"] <= edge["x"] + edge["width"] + 1
+                snapshot(page, directory, "planning-comparison")
+                activate(page, variance, keyboard=True)
+                expect(page.get_by_label("报告月份", exact=True)).to_have_value("2026-04")
+                sources = page.get_by_role("heading", name="岗位变动来源", exact=True).locator("..")
+                expect(sources.get_by_role("row").nth(1).get_by_role("cell")).to_have_text([
+                    position["title"], str(position["position_id"]), "1", "0", "1", "0", "0",
+                ])
+                expect(sources.get_by_role("row")).to_have_count(2)
+                snapshot(page, directory, "planning-source")
+                activate(page, button(page, "返回编制情景"), keyboard=True)
+                expect(page.get_by_label("查看月份", exact=True)).to_have_value("2026-04")
+                expect(matrix.get_by_role("columnheader", name="对比方案 R2 FTE", exact=True)).to_be_visible()
+            finally:
+                page.context.close()
+        browser.close()
+    print(json.dumps({"stage": "planning", "verified_widths": WIDTHS}))
+
+
 def check_budget(page, origin, record, directory, approve):
     login(page, record, record["finance"], keyboard=True)
     activate(page, button(page, "部门岗位预算"), keyboard=True)

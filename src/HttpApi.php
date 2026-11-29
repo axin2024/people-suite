@@ -184,7 +184,8 @@ final class HttpApi
             return [201,(new WorkforcePlans($this->db,$this->operations))->publish($actor,$company,$this->requestKey(),$input)];
         }
         if ($method==='GET' && preg_match('#^workforce/scenarios/([0-9]+)/variance$#D',$resource,$plan)) {
-            return [200,(new WorkforcePlans($this->db,$this->operations))->comparison($actor,$company,Input::integer($plan[1],'scenario_id'))];
+            $other=isset($_GET['compare'])?Input::integer($_GET['compare'],'compare'):null;
+            return [200,(new WorkforcePlans($this->db,$this->operations))->comparison($actor,$company,Input::integer($plan[1],'scenario_id'),$other)];
         }
         if ($method === 'GET' && preg_match('#^workforce/scenarios/([0-9]+)$#D',$resource,$plan)) {
             return [200,(new WorkforcePlans($this->db,$this->operations))->detail($actor,$company,Input::integer($plan[1],'scenario_id'))];

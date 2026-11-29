@@ -123,6 +123,56 @@ def check_contract_timeline(origin, credentials, source_company, target_company,
     print("Contract timeline displayed the signed terms and effective intervals at 1366px and 390px.")
 
 
+def check_organization_snapshot(origin, credentials, source_company, target_company, evidence):
+    from pathlib import Path
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_ORGANIZATION_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 840})
+            page.goto(origin)
+            for label, key in [("集团代码", "group"), ("邮箱", "email"), ("密码", "password")]:
+                page.get_by_label(label, exact=True).fill(credentials[key])
+            activate(page, button(page, "登录"), keyboard=True)
+            activate(page, button(page, "组织与编制"), keyboard=True)
+            picker = page.get_by_label("选中月份", exact=True)
+            tree = page.get_by_role("heading", name="法人树").locator("xpath=..")
+            openings = page.get_by_role("heading", name="职位空缺").locator("xpath=..")
+            picker.fill("2026-03")
+            activate(page, button(page, "查看月初快照"), keyboard=True)
+            expect(tree.get_by_role("cell", name="Operations", exact=True)).to_have_count(0)
+            expect(openings.get_by_text("该日期暂无可见岗位。")).to_be_visible()
+            picker.fill("2026-04")
+            activate(page, button(page, "查看月初快照"), keyboard=True)
+            expect(tree.get_by_role("cell", name="Operations", exact=True)).to_be_visible()
+            expect(openings.get_by_text("Coordinator", exact=True)).to_be_visible()
+            activate(page, button(page, "South Lab"), keyboard=True)
+            expect(page.get_by_label("当前法人")).to_have_value(str(target_company))
+            expect(picker).to_have_value("2026-04")
+            expect(tree.get_by_role("cell", name="Service", exact=True)).to_be_visible()
+            expect(tree.get_by_role("cell", name="Operations", exact=True)).to_have_count(0)
+            service = openings.get_by_role("row").filter(has_text="Service coordinator")
+            expect(service.get_by_role("cell").nth(1)).to_have_text("1")
+            page.get_by_label("查看日期", exact=True).fill("2026-04-25")
+            activate(page, button(page, "查询日期"), keyboard=True)
+            expect(service.get_by_role("cell").nth(1)).to_have_text("0")
+            activate(page, service.get_by_role("button", name="查看岗位"), keyboard=True)
+            expect(page.get_by_label("查看日期", exact=True)).to_have_value("2026-04-25")
+            activate(page, button(page, "返回组织目录"), keyboard=True)
+            expect(service.get_by_role("cell").nth(1)).to_have_text("0")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert openings.locator(".table").evaluate("table => table.scrollWidth <= table.clientWidth")
+            page.screenshot(path=Path(evidence) / f"organization-{width}.png", full_page=True)
+            page.get_by_label("当前法人").select_option(str(source_company))
+            expect(tree.get_by_role("cell", name="Operations", exact=True)).to_be_visible()
+            expect(page.get_by_label("查看日期", exact=True)).to_have_value("2026-04-25")
+            page.close()
+        browser.close()
+    print("Organization and vacancies shared the same month and day across legal entities at 1366px and 390px.")
+
+
 def create_login(admin, origin, company, credentials, name, role):
     email = f"{name}@example.test"
     account = admin.call(
@@ -1051,13 +1101,17 @@ def run(origin, group):
     )["position_id"]
     position = f"{company}/positions/{position_id}"
     position_directory = company + "/positions?on=2026-04-16"
+    position_snapshot = position_directory + "&with_headcount=1"
     headcount = position + "/headcount?on=2026-04-16"
     assert admin.call(position_directory)["positions"][0]["id"] == position_id
     assert admin.call(position_directory + f"&after={position_id}")["positions"] == []
     assert admin.call(company + "/positions?on=2026-03-31")["positions"] == []
     assert admin.call(headcount)["budget"] is None
+    assert admin.call(position_snapshot)["positions"][0]["headcount"] is None
     admin.call(position + "/budgets", {"starts_on": "2026-04-01", "ends_before": "2026-05-01", "capacity": 1}, key="cap")
     assert admin.call(headcount)["available"] == 1
+    assert admin.call(position_snapshot)["positions"][0]["headcount"] == {"capacity": 1, "occupied": 0, "available": 1}
+    assert admin.call(position_snapshot + f"&after={position_id}")["positions"] == []
 
     email = "http-recruiter@example.test"
     recruiter_id = admin.call("/api/accounts", {"email": email, "display_name": "Recruiter", "password": password}, status=201)["account_id"]
@@ -1071,6 +1125,8 @@ def run(origin, group):
     recruiter.call(position + "/requisitions", requisition, key="req", status=404)
     admin.call(position + "/recruiters", {"account_id": recruiter_id})
     assert [row["id"] for row in recruiter.call(position_directory)["positions"]] == [position_id]
+    assert "headcount" not in recruiter.call(position_directory)["positions"][0]
+    recruiter.call(position_snapshot, status=404)
     recruiter.call(headcount, status=404)
 
     req = recruiter.call(position + "/requisitions", requisition, key="req")["requisition_id"]
@@ -1100,6 +1156,7 @@ def run(origin, group):
     assert [d["action"] for d in dossier["decisions"]] == ["sign", "accept"]
     assert dossier["offers"][0]["monthly_minor"] == 900000
     assert admin.call(headcount)["occupied"] == 1 and admin.call(headcount)["available"] == 0
+    assert admin.call(position_snapshot)["positions"][0]["headcount"] == {"capacity": 1, "occupied": 1, "available": 0}
     intake = {"version": 3, "employee_code": "EMP-001", "contract_ref": "C-001", "contract_ends_before": "2026-05-01"}
     recruiter.call(offer + "/onboard", intake, key="onboard", status=404)
     employee = admin.call(offer + "/onboard", intake, key="onboard")
@@ -1278,6 +1335,8 @@ def run(origin, group):
     assert admin.call(employment_path + "?on=2026-04-24")["department_id"] == finance
     if evidence := os.getenv("HCM_CONTRACT_EVIDENCE"):
         check_contract_timeline(origin, credentials, company_id, target_id, evidence)
+    if evidence := os.getenv("HCM_ORGANIZATION_EVIDENCE"):
+        check_organization_snapshot(origin, credentials, company_id, target_id, evidence)
     employee_session = original_payroll[2]
     assert employee_session.call(certificate_path)["outcome"]["ends_before"] is None
     barred = employee_session.call(company + "/employee/requests", {**certificate, "reference": "AFTER-TRANSFER"}, key="old-employment-request", status=409)

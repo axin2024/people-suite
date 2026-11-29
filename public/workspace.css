@@ -90,6 +90,16 @@ button.danger { color: var(--warning); }
 .contract-timeline li + li { border-top: 1px solid var(--line); }
 .contract-timeline h3 { margin: 0 0 .55rem; }
 .contract-timeline dl { margin: 0; }
+.legal-entities { margin: 0; padding-inline-start: 1.4em; }
+.legal-entities li + li { margin-block-start: .6rem; }
+.legal-entities .table { margin: .6rem 0 0; }
+.position-vacancies table { white-space: normal; }
+.position-vacancies small { display: block; color: var(--muted); }
+.position-vacancies td:first-child { overflow-wrap: anywhere; }
+.position-vacancies td button { white-space: nowrap; }
+@media (max-width: 520px) {
+    .position-vacancies :is(th, td) { padding-inline: .45rem; }
+}
 table { width: 100%; border-spacing: 0; text-align: left; white-space: nowrap; font-size: .9rem; font-variant-numeric: tabular-nums; }
 th, td { padding: .7rem .9rem; border-top: 1px solid var(--line); }
 th { color: var(--muted); background: #f6f8f7; font-weight: 600; }

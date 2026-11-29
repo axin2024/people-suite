@@ -125,6 +125,23 @@ final class Organization
         );
     }
 
+    public function positionsWithHeadcount(Access $actor, int $company, string $on, int $after): array
+    {
+        $actor->company($company, 'hr');
+        return $this->db->transaction(function () use ($actor, $company, $on, $after): array {
+            $positions = $this->positions($actor, $company, $on, $after);
+            foreach ($positions as $index => $position) {
+                $headcount = $this->readHeadcount([$actor->groupId, $company, (int) $position['id']], $on);
+                $positions[$index]['headcount'] = $headcount['budget'] === null ? null : [
+                    'capacity' => $headcount['budget']['capacity'],
+                    'occupied' => $headcount['occupied'],
+                    'available' => $headcount['available'],
+                ];
+            }
+            return $positions;
+        }, repeatableRead: true);
+    }
+
     public function positions(Access $actor, int $company, string $on, int $after): array
     {
         $actor->company($company, 'hr', 'recruiter');
@@ -154,19 +171,24 @@ final class Organization
             if ($this->db->row('SELECT id FROM positions WHERE group_id=? AND company_id=? AND id=?', $scope) === null) {
                 throw new BusinessError(404, 'position_not_found');
             }
-            $budget = $this->db->row(
-                'SELECT id, starts_on, ends_before, capacity FROM headcount_budgets
-                 WHERE group_id=? AND company_id=? AND position_id=? AND starts_on<=? AND ends_before>?',
-                [...$scope, $on, $on],
-            );
-            if ($budget === null) {
-                return ['on' => $on, 'budget' => null, 'occupied' => null, 'available' => null];
-            }
-            $tomorrow = (new \DateTimeImmutable($on))->modify('+1 day')->format('Y-m-d');
-            $occupiedBp = array_sum(array_column($this->headcountIntervals($scope, $on, $tomorrow, (int) $budget['id']), 'fte_bp'));
-            $occupied = $occupiedBp / 10000;
-            return ['on' => $on, 'budget' => $budget, 'occupied' => $occupied, 'available' => (int) $budget['capacity'] - $occupied];
+            return $this->readHeadcount($scope, $on);
         }, repeatableRead: true);
+    }
+
+    private function readHeadcount(array $scope, string $on): array
+    {
+        $budget = $this->db->row(
+            'SELECT id, starts_on, ends_before, capacity FROM headcount_budgets
+             WHERE group_id=? AND company_id=? AND position_id=? AND starts_on<=? AND ends_before>?',
+            [...$scope, $on, $on],
+        );
+        if ($budget === null) {
+            return ['on' => $on, 'budget' => null, 'occupied' => null, 'available' => null];
+        }
+        $tomorrow = (new \DateTimeImmutable($on))->modify('+1 day')->format('Y-m-d');
+        $occupiedBp = array_sum(array_column($this->headcountIntervals($scope, $on, $tomorrow, (int) $budget['id']), 'fte_bp'));
+        $occupied = $occupiedBp / 10000;
+        return ['on' => $on, 'budget' => $budget, 'occupied' => $occupied, 'available' => (int) $budget['capacity'] - $occupied];
     }
 
     public function createPosition(Access $actor, int $company, string $key, array $input): array

@@ -10,7 +10,7 @@ import { recruitmentPages } from "./recruitment-workspace.js";
 const $ = (id) => document.getElementById(id);
 const view = $("view");
 const toolbar = $("section-tools");
-const state = { csrf: "", principal: null, company: null, page: "", revision: 0 };
+const state = { csrf: "", principal: null, company: null, page: "", organizationDate: null, revision: 0 };
 
 const requestKinds = { employment_certificate: "任职证明", name_correction: "姓名更正", other: "其他人事服务" };
 const roles = { hr: "人事", recruiter: "招聘专员", manager: "直属主管", payroll_maker: "薪资制单", payroll_reviewer: "薪资复核", employee: "员工" };
@@ -259,6 +259,7 @@ function showLogin(message = "") {
     state.principal = null;
     state.company = null;
     state.page = "";
+    state.organizationDate = null;
     state.revision++;
     view.replaceChildren();
     toolbar.replaceChildren();
@@ -292,7 +293,7 @@ async function openWorkspace(message = "") {
     selectCompany(message);
 }
 
-function selectCompany(message = "") {
+function selectCompany(message = "", record) {
     state.company = state.principal.companies.find((company) => String(company.id) === $("company").value);
     const available = availablePages();
     $("sections").replaceChildren(...available.map((page) => {
@@ -301,7 +302,8 @@ function selectCompany(message = "") {
         return link;
     }));
     if (available.length) {
-        open(available.find((page) => page.id === state.page)?.id ?? available[0].id, undefined, message);
+        const selectedPage = available.find((page) => page.id === state.page);
+        open(selectedPage?.id ?? available[0].id, selectedPage ? record : undefined, message);
     } else {
         ++state.revision;
         state.page = "";
@@ -319,12 +321,19 @@ async function open(id, record, message) {
     const revision = ++state.revision;
     const ctx = {
         accountId: state.principal.account_id,
+        groupName: state.principal.group_name,
+        companies: state.principal.companies,
         company,
         base: company ? `/api/companies/${company.id}` : null,
         request: api,
         notice,
         current: () => state.revision === revision,
         go: (recordId, feedback) => open(id, recordId, feedback),
+        goToCompany: (companyId, recordId) => {
+            if (state.revision !== revision) return;
+            $("company").value = String(companyId);
+            selectCompany("", recordId);
+        },
         navigate: open,
         tools: (...controls) => {
             if (state.revision === revision) toolbar.prepend(...controls);
@@ -333,6 +342,7 @@ async function open(id, record, message) {
         list: (...args) => paged(ctx, ...args),
     };
     state.page = id;
+    state.organizationDate = id === "organization" ? record?.on : null;
     for (const link of $("sections").children) {
         if (link.dataset.page === id) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
@@ -594,7 +604,9 @@ $("logout").addEventListener("click", async (event) => {
         control.disabled = false;
     }
 });
-$("company").addEventListener("change", () => selectCompany());
+$("company").addEventListener("change", () => {
+    selectCompany("", state.organizationDate ? { on: state.organizationDate } : undefined);
+});
 
 try {
     const session = await api("/api/session");

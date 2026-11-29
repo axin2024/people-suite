@@ -224,9 +224,13 @@ final class HttpApi
             )]];
         }
         if ($method === 'GET' && $resource === 'positions') {
-            return [200, ['positions' => $this->organization->positions(
-                $actor, $company, Input::date($_GET['on'] ?? null, 'on'), Input::integer($_GET['after'] ?? 0, 'after', 0),
-            )]];
+            $on = Input::date($_GET['on'] ?? null, 'on');
+            $after = Input::integer($_GET['after'] ?? 0, 'after', 0);
+            $withHeadcount = Input::integer($_GET['with_headcount'] ?? 0, 'with_headcount', 0, 1) === 1;
+            return [200, ['positions' => $withHeadcount
+                ? $this->organization->positionsWithHeadcount($actor, $company, $on, $after)
+                : $this->organization->positions($actor, $company, $on, $after),
+            ]];
         }
         if ($method === 'GET' && $resource === 'employments') {
             return [200, ['employments' => $this->employment->directory(

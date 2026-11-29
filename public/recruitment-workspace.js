@@ -33,11 +33,53 @@ function moveDate(ctx, route, on) {
     return pick;
 }
 
-function positionList(ctx, on, action) {
-    return ctx.list("岗位目录", byDate(`${ctx.base}/positions`, on), "positions",
-        ["岗位代码", "岗位", "部门", "状态", ""],
+function positionList(ctx, on, action, withHeadcount = false) {
+    const path = byDate(`${ctx.base}/positions`, on);
+    if (withHeadcount) {
+        return ctx.list("职位空缺", `${path}&with_headcount=1`, "positions", ["岗位", "空缺", "额度 / 已占用", ""], (row) => {
+            const position = node("div");
+            position.append(node("strong", row.title),
+                node("small", `${row.code} · ${row.department_name} · ${row.active ? "启用" : "停用"}`));
+            const capacity = row.headcount ? `${row.headcount.capacity} / ${row.headcount.occupied}` : "无预算";
+            return [position, row.headcount?.available, capacity, action(row)];
+        }, "该日期暂无可见岗位。").then((panel) => {
+            panel.classList.add("position-vacancies");
+            return panel;
+        });
+    }
+    return ctx.list("岗位目录", path, "positions", ["岗位代码", "岗位", "部门", "状态", ""],
         (row) => [row.code, row.title, row.department_name, row.active ? "启用" : "停用", action(row)],
         "该日期暂无可见岗位。");
+}
+
+function monthPicker(ctx, on) {
+    const month = field("选中月份", "month", { type: "month", value: on.slice(0, 7) });
+    const input = month.querySelector("input");
+    const form = node("form", null, "actions date-picker");
+    const submit = node("button", "查看月初快照", "subtle");
+    submit.type = "submit";
+    form.append(month, submit);
+    form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        ctx.go({ on: `${input.value}-01` });
+    });
+    return form;
+}
+
+function companyTree(ctx, on, departments) {
+    const companies = node("ul", null, "legal-entities");
+    for (const company of ctx.companies.filter(canManage)) {
+        const item = node("li");
+        if (company.id === ctx.company.id) {
+            const current = node("strong", company.name);
+            current.setAttribute("aria-current", "true");
+            item.append(current, table(["部门", "代码", "生效日"], departmentRows(departments)));
+        } else {
+            item.append(button(company.name, () => ctx.goToCompany(company.id, { on })));
+        }
+        companies.append(item);
+    }
+    return panel("法人树", node("p", ctx.groupName), companies);
 }
 
 function departmentChoices(departments) {
@@ -65,31 +107,33 @@ function departmentRows(departments) {
 }
 
 async function organization(ctx, route = {}) {
-    const on = route.on ?? today(ctx.company);
+    const currentDate = today(ctx.company);
+    const on = route.on ?? `${currentDate.slice(0, 7)}-01`;
+    const effectiveFrom = route.on ?? currentDate;
     if (route.position) return positionDetails(ctx, { ...route, on });
 
     const [{ departments }, positions] = await Promise.all([
         ctx.request(byDate(`${ctx.base}/departments`, on)),
-        positionList(ctx, on, (row) => button("查看岗位", () => ctx.go({ on, position: row.id, title: row.title }))),
+        positionList(ctx, on, (row) => button("查看岗位", () => ctx.go({ on, position: row.id, title: row.title })), true),
     ]);
     const choices = departmentChoices(departments);
     const addDepartment = ctx.form([
         reference("部门代码", "code"), field("部门名称", "name", { maxLength: 160 }),
-        dateField("生效日期", "effective_from", on),
+        dateField("生效日期", "effective_from", effectiveFrom),
         field("上级部门", "parent_id", { choices: [["", "集团直属"], ...choices], required: false }),
     ], [["create", "创建部门"]], (_, body, key) => ctx.request(`${ctx.base}/departments`, {
         ...body, parent_id: body.parent_id || undefined,
     }, key), (result) => ctx.go({ on: result.effective_from }, "部门已创建。"));
     const addPosition = choices.length ? ctx.form([
         reference("岗位代码", "code"), field("岗位名称", "title", { maxLength: 160 }),
-        field("所属部门", "department_id", { choices }), dateField("生效日期", "effective_from", on),
+        field("所属部门", "department_id", { choices }), dateField("生效日期", "effective_from", effectiveFrom),
     ], [["create", "创建岗位"]], (_, body, key) => ctx.request(`${ctx.base}/positions`, body, key),
     (result) => ctx.go({
         on: result.effective_from, position: result.position_id, title: result.title,
     }, "岗位已创建。")) : empty("请先在该日期建立一个有效部门。");
     return [
-        panel(null, moveDate(ctx, {}, on)),
-        panel("部门树", table(["部门", "代码", "生效日"], departmentRows(departments))),
+        panel(null, facts([["快照日期", on]]), monthPicker(ctx, on), moveDate(ctx, {}, on)),
+        companyTree(ctx, on, departments),
         positions, panel("新增部门", addDepartment), panel("新增岗位", addPosition),
     ];
 }

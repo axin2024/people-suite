@@ -167,9 +167,17 @@ def check_final(page, origin, record, directory, screenshot):
     salary = page.request.get(f"{origin}/api/companies/{record['company_id']}/payroll/payslips/{record['july'][1][0]['payslip_id']}")
     assert salary.status in (403, 404), salary.status
     snapshot(page, directory, "employee-only-payroll")
+    payroll_tab = {"control": '#sections [data-page="payslips"]', "heading": "已发布工资单"}
+    visual = os.getenv("V3_TEST_VISUAL")
+    if visual and directory and width == WIDTHS[0]:
+        options = {"project": "people-suite", "target": page.url, "content": "#view > .panel > h2",
+                   "control": payroll_tab["control"], "navigation": payroll_tab, "output": str(directory / "visual"),
+                   "storageState": page.context.storage_state()}
+        subprocess.run(["node", visual], input=json.dumps(options), text=True, encoding="utf-8", check=True, stdout=subprocess.DEVNULL)
     cold_load = os.getenv("V3_TEST_COLD_LOAD")
     if cold_load and directory and width == WIDTHS[0]:
         options = {"project": "people-suite", "target": page.url, "selector": "#view > .panel > h2",
+                   "expectedText": payroll_tab["heading"], "navigation": payroll_tab,
                    "output": str(directory / "cold-load.json"), "storageState": page.context.storage_state()}
         subprocess.run(["node", cold_load], input=json.dumps(options), text=True, encoding="utf-8", check=True)
 

@@ -17,7 +17,8 @@ $proposal=$budgets->submit($unassigned,$alpha,'dev-proposal',array_replace($requ
 $budgets->change($actor,$alpha,$proposal['request_id'],'review','dev-review',['budget_rev'=>1,'grade'=>'P4','reason'=>'核定岗位']);
 $budgets->change($financeReviewer,$alpha,$proposal['request_id'],'approve','dev-approve',['budget_rev'=>2,'reason'=>'核定下半年']);
 $vacancy=$market->post($unassigned,$alpha,'move-opening',['budget_id'=>$proposal['request_id'],'title'=>'发展专员','description'=>'员工发展',
-    'closes_on'=>'2027-06-30','skills'=>[['skill'=>'OPS','required'=>false]],'panel'=>[$actor->accountId,$unassigned->accountId]]);
+    'closes_on'=>'2027-06-30','skills'=>[['skill'=>'SAFE','required'=>true],['skill'=>'OPS','required'=>false]],
+    'panel'=>[$actor->accountId,$unassigned->accountId]]);
 $organization->budget($actor,$alpha,$position,'second-source',['starts_on'=>'2026-05-01','ends_before'=>'2028-01-01','capacity'=>2]);
 $req=$recruitment->request($actor,$alpha,$position,'add-candidate-role',['proposed_start'=>'2026-06-01','justification'=>'成本中心增员']);
 $recruitment->open($actor,$alpha,$position,$req['requisition_id'],'add-open',1);
@@ -30,6 +31,21 @@ $extra=$jobs->onboard($actor,$alpha,$position,$hire['offer_id'],'add-onboard',['
 $otherMember=new Access($db,$actor->groupId,$accounts->createAccount($actor->groupId,'internal-other@example.test','Second employee',DEMO_PASSWORD));
 $organization->grantRole($actor,$alpha,$otherMember->accountId,'employee');
 $people->linkAccount($actor,$alpha,$extra['employment_id'],'add-link',$otherMember->accountId);
+$db->run('SET timestamp=DEFAULT');
+foreach ([
+    [$member,'SAFE','SAFE-DESK','安全培训记录',true],
+    [$otherMember,'SAFE','SAFE-MOBILE','车间安全培训',true],
+    [$member,'OPS','OPS-PRIVATE','私有运营材料',false],
+    [$otherMember,'OPS','OPS-SHARED','跨班运营记录',true],
+] as [$applicant,$skill,$reference,$title,$share]) {
+    $proof=$skills->add($applicant,$alpha,'add-'.$reference,[
+        'skill'=>$skill,'title'=>$title,'evidence_ref'=>$reference,'reviewer_id'=>$actor->accountId]);
+    $skills->change($actor,$alpha,$proof['evidence_id'],'review','verify-'.$reference,[
+        'revision'=>1,'decision'=>'verified','verified_until'=>'2027-07-31','notes'=>'合成证据已核对']);
+    if ($share) $skills->change($applicant,$alpha,$proof['evidence_id'],'visibility','share-'.$reference,[
+        'revision'=>2,'visibility'=>'company']);
+}
+$db->run("SET timestamp=UNIX_TIMESTAMP('2027-06-15 03:00:00')");
 $employeeEmails=[$member->accountId=>'internal-employee@example.test',$otherMember->accountId=>'internal-other@example.test'];
 $browserOrigin=getenv('HCM_MOVE_BROWSER');
 $evidencePath=getenv('HCM_MOVE_EVIDENCE');
@@ -57,6 +73,12 @@ foreach ([[$member,$employmentId],[$otherMember,$extra['employment_id']]] as $in
     $market->score($unassigned,$alpha,$app['application_id'],'judge-'.$app['application_id'],['score'=>90,'notes'=>'主管独立评审']);
     $candidates[$app['application_id']]=[$employee,$employment];
 }
+$comparison=$market->candidates($unassigned,$alpha,$vacancy['opening_id'],0);
+verify(array_column($comparison['opening']['requirements'],'skill')===['SAFE','OPS'] &&
+    $comparison['items'][0]['match_reasons'][1]['evidence']===null &&
+    $comparison['items'][1]['match_reasons'][1]['evidence']['evidence_ref']==='OPS-SHARED',
+    'Only current authorized candidate evidence appears alongside published job requirements.');
+if ($browserOrigin) $browserStage('compare',['hiring_company'=>$comparison['opening']['company']]);
 $input=['application_id'=>array_key_first($candidates),'from_position'=>$position,'to_position'=>$targetPos,'effective_date'=>'2027-07-01','offer_rev'=>2];
 reject(fn()=>$moves->reserve($actor,$alpha,'no-physical-budget',$input),'budget_not_found');
 verify($db->row('SELECT COUNT(*) n FROM internal_moves WHERE opening_id=?',[$vacancy['opening_id']])['n']===0,'Missing physical headcount leaves no move awaiting signatures.');

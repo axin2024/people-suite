@@ -85,6 +85,16 @@ button.danger { color: var(--warning); }
 .panel .table { margin-inline: -1.2rem; }
 .panel .table:last-child { margin-bottom: -1.2rem; }
 .table { width: auto; overflow-x: auto; }
+.candidate-proof { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.candidate-name span, .candidate-proof span { display: block; }
+.candidate-comparison > table > :is(thead, tbody) > tr > :is(th, td) { vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+    .candidate-comparison { container-type: inline-size; }
+    .candidate-comparison > table { table-layout: fixed; width: calc(100% + 15rem); }
+    .candidate-comparison > table > thead > tr > th:nth-child(-n+3) { width: calc(100cqw / 3); }
+    .candidate-comparison > table > thead > tr > th:last-child { width: 15rem; }
+    .candidate-comparison > table > :is(thead, tbody) > tr > :is(th, td) { padding-inline: .42rem; }
+}
 .contract-timeline { margin: 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .contract-timeline li { padding-block: .7rem; }
 .contract-timeline li + li { border-top: 1px solid var(--line); }

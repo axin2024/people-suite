@@ -125,32 +125,71 @@ async function skills(ctx,route={}) {
     return result;
 }
 
-function reasons(ctx,rows,applicant) {
+function applicationReasons(ctx,rows) {
     return table(["技能","要求","已验证凭据"],rows.map(r=>[r.skill,r.required?"必需":"加分",
         r.evidence ? r.evidence.title+" · "+r.evidence.evidence_ref+"（至 "+r.evidence.verified_until+"）" :
-            applicant ? button("补充证据",()=>ctx.navigate("skills",{skill:r.skill})) : "暂无有效授权凭据"]));
+            button("补充证据",()=>ctx.navigate("skills",{skill:r.skill}))]));
+}
+
+function openingFacts(opening) {
+    const skills = required => opening.requirements.filter(item => item.required === required).map(item => item.skill).join("、") || "无";
+    return facts([
+        ["职位编号", opening.id], ["用人法人", opening.company], ["用人部门", opening.department],
+        ["投递窗口", `${opening.created_at.slice(0,10)}（发布，UTC）至 ${opening.closes_on}（截止，法人当地日期）`],
+        ["必需技能", skills(true)], ["加分技能", skills(false)], ["状态", labels[opening.state]],
+    ]);
+}
+
+function candidateEvidence(rows, required) {
+    const entries = rows.filter(row => row.required === required);
+    if (!entries.length) return "无此类要求";
+    const evidence = node("ul", null, "candidate-proof");
+    for (const { skill, evidence: proof } of entries) {
+        const item = node("li");
+        item.append(node("strong", skill), node("span", proof
+            ? `${proof.title} · ${proof.evidence_ref}（有效至 ${proof.verified_until}）` : "暂无有效授权凭据"));
+        evidence.append(item);
+    }
+    return evidence;
 }
 
 async function market(ctx,route={}) {
     const url=ctx.base+"/talent";
     if (route?.opening) {
         const data=await ctx.request(url+"/market/"+route.opening);
-        return [panel(data.opening.title,facts([["职位说明",data.opening.description],["截止日期",data.opening.closes_on],
-            ["缺少的必需技能",data.missing_required.join("、")||"无"]]),reasons(ctx,data.match_reasons,true),
+        return [panel(data.opening.title,openingFacts(data.opening),
+            facts([["职位说明",data.opening.description],["缺少的必需技能",data.missing_required.join("、")||"无"]]),
+            applicationReasons(ctx,data.match_reasons),
             ctx.form([notes("申请说明","motivation")],[["apply","投递申请"]],(_,b,k)=>ctx.request(url+"/market/"+route.opening+"/apply",b,k),
                 ()=>ctx.go({},"已投递，可在我的竞聘记录查看进度。")),button("返回",()=>ctx.go({})))];
     }
     if (route?.panel) {
         const path=url+"/panel/"+route.panel;
         const report=await ctx.request(path);
-        const cards=await ctx.list("已投递候选人",path,"items",["员工","动机","阶段","当前授权的证据","评审"],r=>{
+        const columns=["候选人","必需技能证据","加分技能证据","评审"];
+        const candidateRow=r=>{
             const canScore=report.can_score&&r.state==="applied"&&!r.scores.some(s=>s.reviewer_id===ctx.accountId);
-            return [r.display_name,r.motivation,labels[r.state],reasons(ctx,r.match_reasons,false),canScore ?
+            const candidate=node("div",null,"candidate-name");
+            candidate.append(node("strong",r.display_name),node("span",labels[r.state]),node("span",r.motivation));
+            return [candidate,candidateEvidence(r.match_reasons,true),candidateEvidence(r.match_reasons,false),canScore ?
                 ctx.form([field("评分（1–100）","score",{type:"number",min:1,max:100}),notes("面试记录","notes")],[["score","提交独立评分"]],
                     (_,b,k)=>ctx.request(url+"/applications/"+r.id+"/score",b,k),()=>ctx.go(route,"评分已提交。")) :
                 table(["评委","得分","记录"],r.scores.map(s=>[s.reviewer_id,s.score,s.notes]))];
-        },"尚无投递记录。",{first:report});
-        return [panel(report.opening.title,button("返回岗位列表",()=>ctx.go({}))),cards];
+        };
+        const cards=await ctx.list("已投递候选人",path,"items",columns,candidateRow,"尚无投递记录。",{
+            first:report,render:items=>{
+                const comparison=table(columns,items.map(candidateRow),"尚无投递记录。");
+                if (items.length) {
+                    comparison.classList.add("candidate-comparison");
+                    comparison.tabIndex=0;
+                    comparison.setAttribute("role","region");
+                    comparison.setAttribute("aria-label","已投递候选人证据对比");
+                }
+                return comparison;
+            },
+        });
+        return [panel(report.opening.title,openingFacts(report.opening),node("p",report.opening.description,"detail-text"),
+            button("返回岗位列表",()=>ctx.go({}))),cards];
     }
     const parts=[];
     if (has(ctx.company,"employee")) {
@@ -162,8 +201,8 @@ async function market(ctx,route={}) {
                     ()=>ctx.go({},"竞聘申请已撤回。")):"—"]));
     }
     if (has(ctx.company,"manager","hr")) {
-        parts.push(await ctx.list("我的面试与岗位",url+"/panel","items",["职位","部门","状态",""],r=>
-            [r.title,r.department,labels[r.state],button("查看已投递人员",()=>ctx.go({panel:r.id}))]));
+        parts.push(await ctx.list("我的面试与岗位",url+"/panel","items",["职位","法人","部门","截止日期","状态","操作"],r=>
+            [r.title,r.company,r.department,r.closes_on,labels[r.state],button("查看已投递人员",()=>ctx.go({panel:r.id}))]));
     }
     if (has(ctx.company,"manager")) {
         const split=s=>s.trim().split(/[\s,，]+/u).filter(Boolean);

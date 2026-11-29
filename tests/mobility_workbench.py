@@ -81,6 +81,45 @@ def open_move(page, move, keyboard=False):
     expect(page.locator(".move-stages h3")).to_have_text(["调出部门签核", "调入部门签核", "调出部门交接", "调任生效"])
 
 
+def compare_opening(page, record, directory):
+    login(page, record, record["target_manager"], keyboard=True)
+    activate(page, button(page, "内部人才市场"), keyboard=True)
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name="发展专员", exact=True))
+    with page.expect_response(re.compile(r"/talent/panel/" + str(record["opening_id"]) + r"$")) as opened:
+        activate(page, row.get_by_role("button", name="查看已投递人员"), keyboard=True)
+    report = opened.value.json()
+    assert report["opening"]["id"] == record["opening_id"]
+    assert report["opening"]["requirements"] == [{"skill": "SAFE", "required": True}, {"skill": "OPS", "required": False}]
+    assert len(report["items"]) == 2
+    assert report["items"][0]["match_reasons"][1]["evidence"] is None
+    assert report["items"][1]["match_reasons"][1]["evidence"]["evidence_ref"] == "OPS-SHARED"
+    summary = page.get_by_role("heading", name="发展专员", exact=True).locator("xpath=..")
+    for label, value in [("职位编号", str(record["opening_id"])), ("用人法人", record["hiring_company"]),
+                         ("用人部门", "人才发展部"), ("必需技能", "SAFE"), ("加分技能", "OPS")]:
+        expect(summary.locator("dl div").filter(has=page.get_by_text(label, exact=True)).locator("dd")).to_have_text(value)
+    expect(summary.get_by_text(re.compile(r"至 2027-06-30（截止"))).to_be_visible()
+    comparison = page.get_by_role("region", name="已投递候选人证据对比")
+    expect(comparison.get_by_role("columnheader", name="必需技能证据")).to_be_visible()
+    expect(comparison.get_by_role("columnheader", name="加分技能证据")).to_be_visible()
+    first = comparison.get_by_role("row").filter(has_text="SAFE-DESK")
+    second = comparison.get_by_role("row").filter(has_text="SAFE-MOBILE")
+    expect(first.get_by_text("暂无有效授权凭据", exact=True)).to_be_visible()
+    expect(second.get_by_text(re.compile(r"OPS-SHARED.*2027-07-31"))).to_be_visible()
+    expect(page.locator("#view")).not_to_contain_text("OPS-PRIVATE")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    tab_to(page, comparison)
+    if page.viewport_size["width"] == 390:
+        assert comparison.evaluate("(node) => node.scrollWidth > node.clientWidth")
+        optional_header = comparison.get_by_role("columnheader", name="加分技能证据").bounding_box()
+        region_box = comparison.bounding_box()
+        assert optional_header["x"] + optional_header["width"] <= region_box["x"] + region_box["width"] + 1, (optional_header, region_box)
+        page.keyboard.press("ArrowRight")
+        page.wait_for_function("node => node.scrollLeft > 0", arg=comparison.element_handle())
+        comparison.evaluate("node => node.scrollLeft = 0")
+    page.evaluate("window.scrollTo(0, 0)")
+    snapshot(page, directory, "opening-evidence-comparison")
+
+
 def check_pending(page, record, actor, signed, directory):
     login(page, record, record[actor], keyboard=True)
     open_move(page, record["move"], keyboard=True)
@@ -186,7 +225,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
     parser.add_argument("evidence", type=Path, nargs="?")
-    parser.add_argument("--stage", choices=("apply", "before-signing", "after-source", "final"), default="final")
+    parser.add_argument("--stage", choices=("apply", "compare", "before-signing", "after-source", "final"), default="final")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--chrome")
     parser.add_argument("--screenshot")
@@ -208,6 +247,10 @@ if __name__ == "__main__":
                     if args.stage == "final":
                         page = open_page(width)
                         check_final(page, args.origin, record, args.evidence_dir, args.screenshot)
+                        page.context.close()
+                    elif args.stage == "compare":
+                        page = open_page(width)
+                        compare_opening(page, record, args.evidence_dir)
                         page.context.close()
                     else:
                         signed = args.stage == "after-source"

@@ -64,7 +64,7 @@ final class InternalMarket
     public function listing(Access $actor,int $company,string $mode,int $after): array
     {
         $scope=[$actor->groupId,$after];
-        $query='SELECT o.id,o.title,o.company_id,c.name company,o.department_id,d.name department,o.position_id,o.closes_on,o.state
+        $query='SELECT o.id,o.title,o.company_id,c.name company,o.department_id,d.name department,o.position_id,o.created_at,o.closes_on,o.state
             FROM internal_openings o JOIN companies c ON c.group_id=o.group_id AND c.id=o.company_id
             JOIN departments d ON d.group_id=o.group_id AND d.company_id=o.company_id AND d.id=o.department_id WHERE o.group_id=? AND o.id>? ';
         if ($mode==='market') {
@@ -87,6 +87,20 @@ final class InternalMarket
             ?? throw new BusinessError(404,'opening_not_found');
     }
 
+    private function requirements(int $opening): array
+    {
+        return array_map(static fn(array $row): array => ['skill'=>$row['skill'],'required'=>(bool)$row['required_skill']],
+            $this->db->rows('SELECT skill,required_skill FROM internal_opening_skills WHERE opening_id=? ORDER BY required_skill DESC,skill',[$opening]));
+    }
+
+    private function openingDetails(array $opening): array
+    {
+        return $opening + $this->db->row('SELECT c.name company,d.name department FROM companies c
+            JOIN departments d ON d.group_id=c.group_id AND d.company_id=c.id WHERE c.group_id=? AND c.id=? AND d.id=?',
+            [$opening['group_id'],$opening['company_id'],$opening['department_id']]) +
+            ['requirements'=>$this->requirements($opening['id'])];
+    }
+
     public function match(array $opening,int $source,int $employee,string $day): array
     {
         $evidence=$this->skills->qualifications($opening['group_id'],$source,$employee,$opening['company_id'],$day);
@@ -94,10 +108,10 @@ final class InternalMarket
         foreach ($evidence as $item) $bySkill[$item['skill']] ??= $item;
         $reasons=[];
         $missing=[];
-        foreach ($this->db->rows('SELECT skill,required_skill FROM internal_opening_skills WHERE opening_id=? ORDER BY required_skill DESC,skill',[$opening['id']]) as $r) {
+        foreach ($opening['requirements'] ?? $this->requirements($opening['id']) as $r) {
             $item=$bySkill[$r['skill']] ?? null;
-            $reasons[]=['skill'=>$r['skill'],'required'=>(bool)$r['required_skill'],'evidence'=>$item];
-            if (!$item && $r['required_skill']) $missing[]=$r['skill'];
+            $reasons[]=$r+['evidence'=>$item];
+            if (!$item && $r['required']) $missing[]=$r['skill'];
         }
         return ['match_reasons'=>$reasons,'missing_required'=>$missing,'eligible'=>!$missing];
     }
@@ -108,6 +122,7 @@ final class InternalMarket
         $opening=$this->opening($actor,$id);
         $day=$this->skills->today($actor,$opening['company_id']);
         if ($opening['state']!=='open' || $opening['closes_on']<$day) throw new BusinessError(404,'opening_not_found');
+        $opening=$this->openingDetails($opening);
         return ['opening'=>$opening]+$this->match($opening,$source,$person['employee_id'],$day);
     }
 
@@ -148,6 +163,7 @@ final class InternalMarket
     {
         $o=$this->opening($actor,$id);
         $isReviewer=$this->panel($actor,$company,$o);
+        $o=$this->openingDetails($o);
         $data=$this->db->rows("SELECT a.id,a.source_company_id,a.employee_id,e.display_name,a.motivation,a.state,a.revision
             FROM internal_applications a JOIN employees e ON e.group_id=a.group_id AND e.id=a.employee_id
             WHERE a.group_id=? AND a.company_id=? AND a.opening_id=? AND a.id>? AND a.state<>'withdrawn' ORDER BY a.id LIMIT 100",

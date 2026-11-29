@@ -85,6 +85,11 @@ button.danger { color: var(--warning); }
 .panel .table { margin-inline: -1.2rem; }
 .panel .table:last-child { margin-bottom: -1.2rem; }
 .table { width: auto; overflow-x: auto; }
+.contract-timeline { margin: 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
+.contract-timeline li { padding-block: .7rem; }
+.contract-timeline li + li { border-top: 1px solid var(--line); }
+.contract-timeline h3 { margin: 0 0 .55rem; }
+.contract-timeline dl { margin: 0; }
 table { width: 100%; border-spacing: 0; text-align: left; white-space: nowrap; font-size: .9rem; font-variant-numeric: tabular-nums; }
 th, td { padding: .7rem .9rem; border-top: 1px solid var(--line); }
 th { color: var(--muted); background: #f6f8f7; font-weight: 600; }

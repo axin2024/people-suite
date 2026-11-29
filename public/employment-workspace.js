@@ -45,8 +45,7 @@ async function directory(ctx, record) {
             assignments.map((row) => [row.version, `${row.position_code} · ${row.position_title}`,
                 row.department_name, row.effective_from, row.effective_until, row.version > 1
                     ? button("查看排班与成本期间", () => ctx.go({ id, on: row.effective_from, impact: row.id })) : "—"]))),
-        panel("合同版本", table(["版本", "合同编号", "生效日期", "约定截止日（不含）", "月工资"],
-            contracts.map((row) => [row.version, row.reference, row.effective_from, row.ends_before, money(ctx.company, row.monthly_minor)]))),
+        contractTimeline(ctx.company, employment, contracts),
         outgoing,
     ];
     if (record.impact) result.push(...await transferImpact(ctx, path, record.impact, record.receipt));
@@ -56,6 +55,27 @@ async function directory(ctx, record) {
             offboarding(ctx, id, employment.assignment_version));
     }
     return result;
+}
+
+function contractTimeline(company, employment, contracts) {
+    if (!contracts.length) return panel("合同时间线", empty("当前任职暂无合同。"));
+    const timeline = node("ol", null, "contract-timeline");
+    for (const contract of contracts) {
+        const [start, end] = [contract.effective_from, contract.ends_before];
+        const employmentEnd = employment.ends_before;
+        const inactive = employmentEnd && start >= employmentEnd;
+        const bounded = employmentEnd && (!end || employmentEnd < end);
+        const duration = inactive ? "任职结束后未生效" : start + " 至 " + (bounded ? employmentEnd : end ?? "未约定截止日");
+        const item = node("li");
+        item.append(node("h3", `${contract.reference} · 第 ${contract.version} 版`), facts([
+            ["所属法人", company.name],
+            ["生效区间（截止日不含）", duration],
+            ["约定区间（截止日不含）", start + " 至 " + (end ?? "未约定截止日")],
+            ["月工资", money(company, contract.monthly_minor)],
+        ]));
+        timeline.append(item);
+    }
+    return panel("合同时间线", timeline);
 }
 
 async function transferImpact(ctx, path, assignment, receipt) {

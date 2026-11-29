@@ -80,6 +80,49 @@ class Session:
             return list(csv.DictReader(stream))
 
 
+def check_contract_timeline(origin, credentials, source_company, target_company, evidence):
+    from pathlib import Path
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    directory = Path(evidence)
+    cases = [
+        (source_company, "Harbor Lab", [
+            ("C-001 · 第 1 版", "2026-04-01 至 2026-04-25", "2026-04-01 至 2026-05-01"),
+            ("C-002 · 第 2 版", "任职结束后未生效", "2026-05-01 至 未约定截止日"),
+        ]),
+        (target_company, "South Lab", [
+            ("C-SOUTH-01 · 第 1 版", "2026-04-25 至 未约定截止日", "2026-04-25 至 未约定截止日"),
+        ]),
+    ]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_CONTRACT_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 840})
+            page.goto(origin)
+            for label, key in [("集团代码", "group"), ("邮箱", "email"), ("密码", "password")]:
+                page.get_by_label(label, exact=True).fill(credentials[key])
+            activate(page, button(page, "登录"), keyboard=True)
+            for company, name, contracts in cases:
+                page.get_by_label("当前法人").select_option(str(company))
+                activate(page, button(page, "任职档案"), keyboard=True)
+                row = page.get_by_role("row").filter(has=page.get_by_role("cell", name="EMP-001", exact=True))
+                activate(page, row.get_by_role("button", name="查看任职"), keyboard=True)
+                timeline = page.get_by_role("heading", name="合同时间线").locator("xpath=..")
+                items = timeline.get_by_role("listitem")
+                expect(items).to_have_count(len(contracts))
+                for item, (heading, effective, signed) in zip(items.all(), contracts):
+                    expect(item.get_by_role("heading")).to_have_text(heading)
+                    expect(item.locator("dd").nth(0)).to_have_text(name)
+                    expect(item.locator("dd").nth(1)).to_have_text(effective)
+                    expect(item.locator("dd").nth(2)).to_have_text(signed)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                timeline.screenshot(path=directory / f"contract-{company}-{width}.png")
+            page.close()
+        browser.close()
+    print("Contract timeline displayed the signed terms and effective intervals at 1366px and 390px.")
+
+
 def create_login(admin, origin, company, credentials, name, role):
     email = f"{name}@example.test"
     account = admin.call(
@@ -1233,6 +1276,8 @@ def run(origin, group):
     receiving.call(received_path + "?on=2026-04-24", status=404)
     admin.call(employment_path + "?on=2026-04-25", status=404)
     assert admin.call(employment_path + "?on=2026-04-24")["department_id"] == finance
+    if evidence := os.getenv("HCM_CONTRACT_EVIDENCE"):
+        check_contract_timeline(origin, credentials, company_id, target_id, evidence)
     employee_session = original_payroll[2]
     assert employee_session.call(certificate_path)["outcome"]["ends_before"] is None
     barred = employee_session.call(company + "/employee/requests", {**certificate, "reference": "AFTER-TRANSFER"}, key="old-employment-request", status=409)

@@ -7,12 +7,39 @@ const byDate = (path, on) => `${path}?on=${on}`;
 const states = {
     pending: "待审批", open: "招聘中", submitted: "已登记", interviewed: "已面试",
     offered: "录用审批中", draft: "待签核", signed: "已签核", accepted: "已接受",
-    revoked: "已撤销", hired: "已入职", sign: "签核", accept: "接受录用", revoke: "撤销录用",
+    revoked: "已撤销", rejected: "未通过", hired: "已入职", sign: "签核", accept: "接受录用", revoke: "撤销录用",
 };
 const label = (state) => states[state] ?? state;
 const dateField = (title, name, value, required = true) => field(title, name, { type: "date", value, required });
 const numberField = (title, name, min = 1, max) => field(title, name, { type: "number", min, max });
 const notes = (title, name, length) => field(title, name, { multiline: true, wide: true, maxLength: length });
+const interviewDate = (utc) => new Date(utc.replace(" ", "T") + "Z");
+const interviewFormat = new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+});
+
+function nextInterview(row) {
+    if (!row.next_interview_at) return "暂无安排";
+    return `${interviewFormat.format(interviewDate(row.next_interview_at))} · ${row.next_interview_location}`;
+}
+
+function localDateInput(date) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function candidateCards(rows, title, open) {
+    if (!rows.length) return empty("该招聘申请暂无候选人。");
+    const cards = node("div", null, "candidate-cards");
+    for (const row of rows) {
+        const card = node("article", null, "candidate-card");
+        card.append(node("h3", row.display_name), facts([
+            ["岗位", title], ["申请阶段", label(row.state)], ["下一场面试", nextInterview(row)],
+            ["候选编号", row.identity_ref], ["申请版本", row.version],
+        ]), button("查看档案", () => open(row)));
+        cards.append(card);
+    }
+    return cards;
+}
 
 export const recruitmentPages = [
     { id: "organization", label: "组织与编制", allow: canManage, load: organization },
@@ -228,10 +255,10 @@ async function requisitionDetails(ctx, route) {
         panel(`${title} · 招聘申请 ${requisition}`, facts([
             ["计划到岗", item.proposed_start], ["原因", item.justification], ["状态", label(item.state)], ["当前版本", item.version],
         ])),
-        await ctx.list("候选人申请", path, "applications", ["姓名", "候选编号", "状态", "当前版本", ""],
-            (row) => [row.display_name, row.identity_ref, label(row.state), row.version,
-                button("查看档案", () => ctx.go({ ...route, proposedStart: item.proposed_start, application: row.id }))],
-            "该招聘申请暂无候选人。", { first }),
+        await ctx.list("候选人申请", path, "applications", null, null, null, {
+            first, render: (rows) => candidateCards(rows, title,
+                (row) => ctx.go({ ...route, proposedStart: item.proposed_start, application: row.id })),
+        }),
     ];
     if (item.state === "pending" && canManage(ctx.company)) {
         const approve = ctx.form([], [["approve", "审批并开放招聘"]],
@@ -258,7 +285,8 @@ async function applicationDetails(ctx, route) {
     const current = data.application;
     const contents = [
         panel(data.candidate.display_name, facts([
-            ["岗位", route.title], ["候选编号", data.candidate.identity_ref], ["申请状态", label(current.state)], ["当前版本", current.version],
+            ["岗位", route.title], ["候选编号", data.candidate.identity_ref], ["申请状态", label(current.state)],
+            ["下一场面试", nextInterview(current)], ["当前版本", current.version],
         ])),
         panel("面试评估", table(["评分", "意见", "评估人编号", "记录时间"],
             data.reviews.map((item) => [item.rating, item.notes, item.author_id, item.recorded_at]))),
@@ -270,6 +298,7 @@ async function applicationDetails(ctx, route) {
             "暂无签核决定。")),
     ];
     if (["submitted", "interviewed"].includes(current.state)) {
+        contents.push(interviewSchedule(ctx, route, path, current));
         const evaluate = ctx.form([
             numberField("评分（1 至 5）", "rating", 1, 5), notes("面试意见", "notes", 1200),
         ], [["interview", "保存面试评估"]], (_, body, key) => ctx.request(`${path}/interview`, {
@@ -291,6 +320,28 @@ async function applicationDetails(ctx, route) {
         contents.push(...offerActions(ctx, route, `${root}/offers/${active.id}`, active));
     }
     return contents;
+}
+
+function interviewSchedule(ctx, route, path, current) {
+    const scheduled = current.next_interview_at ? interviewDate(current.next_interview_at) : null;
+    const initialTime = scheduled ? localDateInput(scheduled) : "";
+    const timezone = interviewFormat.resolvedOptions().timeZone;
+    const save = ctx.form([
+        field(`面试时间（${timezone}）`, "starts_at", { type: "datetime-local", value: initialTime }),
+        field("地点或会议说明", "location", { maxLength: 240, value: current.next_interview_location }),
+    ], [["schedule", scheduled ? "保存改期" : "安排面试"]], (_, body, key) => {
+        const at = body.starts_at === initialTime && scheduled ? scheduled : new Date(body.starts_at);
+        if (!Number.isFinite(at.getTime()) || localDateInput(at) !== body.starts_at) throw new Error("请选择有效的本地面试时间。");
+        return ctx.request(`${path}/schedule`, { version: current.version, starts_at: at.toISOString().replace(".000", ""),
+            location: body.location }, key);
+    }, () => ctx.go(route, "下一场面试已保存。"));
+    const section = panel("下一场面试安排", save);
+    if (scheduled) {
+        section.append(ctx.form([], [["cancel", "取消这场面试", true]], (_, body, key) =>
+            ctx.request(`${path}/schedule`, { version: current.version, starts_at: null }, key),
+        () => ctx.go(route, "面试安排已取消。")));
+    }
+    return section;
 }
 
 function offerActions(ctx, route, path, offer) {

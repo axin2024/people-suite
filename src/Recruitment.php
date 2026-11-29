@@ -108,8 +108,40 @@ final class Recruitment
                  VALUES (?, ?, ?, ?, ?, ?, ?)',
                 [$actor->groupId, $company, $position, $id, $actor->accountId, $rating, $notes],
             );
+            $this->db->run('UPDATE applications SET next_interview_at=NULL, next_interview_location=NULL
+                WHERE id=? AND next_interview_at<=UTC_TIMESTAMP()', [$id]);
             $this->setApplication($id, 'interviewed');
             return $this->record($actor, $company, 'application', $id, $version + 1, 'interviewed', ['review_id' => $review]);
+        });
+    }
+
+    public function scheduleInterview(Access $actor, int $company, int $position, int $id, string $key, array $input): array
+    {
+        $actor->recruitment($company, $position);
+        $version = Input::integer($input['version'] ?? null, 'version');
+        if (!array_key_exists('starts_at', $input)) {
+            throw new BusinessError(422, 'invalid_instant', ['field' => 'starts_at']);
+        }
+        $start = $input['starts_at'] === null ? null : Input::instant($input['starts_at'], 'starts_at');
+        $location = $start === null ? null : Input::text($input['location'] ?? null, 'location', 240);
+        return $this->operations->once($actor, $company, 'application.schedule', $key, [
+            'position_id' => $position, 'id' => $id, 'version' => $version, 'starts_at' => $start, 'location' => $location,
+        ], function () use ($actor, $company, $position, $id, $version, $start, $location): array {
+            $row = $this->application($actor, $company, $position, $id, true);
+            $this->requireState($row, $version, 'submitted', 'interviewed');
+            if ($start !== null && ($start <= time() || $start > 253402300799)) {
+                throw new BusinessError(422, 'interview_time_unavailable', ['field' => 'starts_at']);
+            }
+            $at = $start === null ? null : gmdate('Y-m-d H:i:s', $start);
+            if ($at !== $row['next_interview_at'] || $location !== $row['next_interview_location']) {
+                $this->db->run('UPDATE applications SET next_interview_at=?, next_interview_location=?, version=version+1 WHERE id=?',
+                    [$at, $location, $id]);
+                $version++;
+                $action = $at === null ? 'application.interview_cancelled' : 'application.interview_scheduled';
+                $this->operations->audit($actor, $company, 'application', $id, $action, ['version' => $version, 'starts_at' => $at]);
+            }
+            return ['application_id' => $id, 'version' => $version, 'state' => $row['state'],
+                'next_interview_at' => $at, 'next_interview_location' => $location];
         });
     }
 
@@ -132,6 +164,7 @@ final class Recruitment
                  VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')",
                 [$actor->groupId, $company, $position, $application, $actor->accountId, $start, $minor],
             );
+            $this->db->run('UPDATE applications SET next_interview_at=NULL, next_interview_location=NULL WHERE id=?', [$application]);
             $this->setApplication($application, 'offered');
             return $this->record($actor, $company, 'offer', $id, 1, 'draft', ['application_id' => $application]);
         });
@@ -220,7 +253,7 @@ final class Recruitment
         $actor->recruitment($company, $position);
         $request = $this->requisition($actor, $company, $position, $requisition, false);
         $applications = $this->db->rows(
-            'SELECT a.id, a.state, a.version, c.display_name, c.identity_ref
+            'SELECT a.id, a.state, a.version, c.display_name, c.identity_ref, a.next_interview_at, a.next_interview_location
              FROM applications a JOIN candidates c ON c.group_id=a.group_id AND c.id=a.candidate_id
              WHERE a.group_id=? AND a.company_id=? AND a.position_id=? AND a.requisition_id=? AND a.id>?
              ORDER BY a.id LIMIT 100',
@@ -272,7 +305,7 @@ final class Recruitment
     private function application(Access $actor, int $company, int $position, int $id, bool $lock): array
     {
         return $this->db->row(
-            'SELECT id, requisition_id, candidate_id, state, version FROM applications
+            'SELECT id, requisition_id, candidate_id, state, version, next_interview_at, next_interview_location FROM applications
              WHERE group_id=? AND company_id=? AND position_id=? AND id=?' . ($lock ? ' FOR UPDATE' : ''),
             [$actor->groupId, $company, $position, $id],
         ) ?? throw new BusinessError(404, 'application_not_found');

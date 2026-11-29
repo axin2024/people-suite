@@ -60,6 +60,7 @@ const errors = {
     position_inactive: "该岗位在所选日期不可用，请核对岗位的生效历史。",
     recruiter_not_found: "此账号在当前法人没有招聘专员角色。",
     requisition_not_open: "招聘申请尚未开放。",
+    interview_time_unavailable: "请选择未来的面试时间。",
     candidate_profile_mismatch: "候选人编号与姓名不一致，请核对已有身份。",
     state_conflict: "当前状态或版本已变化，请刷新后核对。",
     offer_state_conflict: "录用状态或版本已变化，请刷新后核对。",
@@ -225,7 +226,7 @@ async function paged(ctx, title, path, property, headers, cells, emptyText, opti
         if (!ctx.current()) return;
         if (options.accept && !options.accept(response)) throw new Error("数据版本已变化，请刷新页面后再加载。");
         results.push(...response[property]);
-        records.replaceChildren(table(headers, results.map(cells), emptyText));
+        records.replaceChildren(options.render ? options.render(results) : table(headers, results.map(cells), emptyText));
         more.hidden = response[property].length < 100;
         footer.hidden = more.hidden;
     }

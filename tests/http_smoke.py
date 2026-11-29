@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from datetime import datetime, timedelta, timezone
 import http.client
 import http.cookiejar
 import io
@@ -171,6 +172,44 @@ def check_organization_snapshot(origin, credentials, source_company, target_comp
             page.close()
         browser.close()
     print("Organization and vacancies shared the same month and day across legal entities at 1366px and 390px.")
+
+
+def check_candidate_schedule(origin, credentials, interview_day, evidence):
+    from pathlib import Path
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_RECRUITMENT_CHROME"))
+        for width in WIDTHS:
+            page = browser.new_page(viewport={"width": width, "height": 840}, timezone_id="Asia/Shanghai")
+            page.goto(origin)
+            for label, key in [("集团代码", "group"), ("邮箱", "email"), ("密码", "password")]:
+                page.get_by_label(label, exact=True).fill(credentials[key])
+            activate(page, button(page, "登录"), keyboard=True)
+            activate(page, button(page, "招聘与录用"), keyboard=True)
+            activate(page, button(page, "查看招聘"), keyboard=True)
+            activate(page, button(page, "进入申请"), keyboard=True)
+            card = page.locator(".candidate-card").filter(has=page.get_by_role("heading", name="Case Fixture", exact=True))
+            expect(card.get_by_text("Coordinator", exact=True)).to_be_visible()
+            expect(card.get_by_text("已登记", exact=True)).to_be_visible()
+            expect(card.get_by_text(re.compile(r"11:30 .*面试 2 室" if width == 390 else r"10:00 .*面试 1 室"))).to_be_visible()
+            activate(page, card.get_by_role("button", name="查看档案"), keyboard=True)
+            slot = page.get_by_label("面试时间（Asia/Shanghai）", exact=True)
+            if width == 1366:
+                expect(slot).to_have_value(interview_day + "T10:00")
+                slot.fill(interview_day + "T11:30")
+                page.get_by_label("地点或会议说明", exact=True).fill("面试 2 室")
+                activate(page, button(page, "保存改期"), keyboard=True)
+                expect(page.get_by_text("下一场面试已保存。", exact=True)).to_be_visible()
+            expect(slot).to_have_value(interview_day + "T11:30")
+            activate(page, button(page, "返回候选人列表"), keyboard=True)
+            expect(card.get_by_text(re.compile(r"11:30 .*面试 2 室"))).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            card.screenshot(path=Path(evidence) / f"candidate-interview-{width}.png")
+            page.close()
+        browser.close()
+    print("Recruiter rescheduled a candidate by keyboard and checked position, stage and the updated interview from a fresh phone session.")
 
 
 def create_login(admin, origin, company, credentials, name, role):
@@ -1144,9 +1183,29 @@ def run(origin, group):
     assert recruiter.call(apply_path, applicant, key="apply") == submitted
     assert recruiter.call(apply_path, {**applicant, "display_name": "Changed"}, key="apply", status=409)["error"] == "request_key_conflict"
     app = f"{position}/applications/{submitted['application_id']}"
-    recruiter.call(app + "/interview", {"version": 1, "rating": 4, "notes": "Roster exercise"}, key="review")
+    schedule_path = app + "/schedule"
+    day = (datetime.now(timezone(timedelta(hours=8))) + timedelta(days=7)).date().isoformat()
+    interview = {"version": 1, "starts_at": day + "T10:00:00+08:00", "location": "面试 1 室"}
+    assert applications[0]["next_interview_at"] is None
+    assert recruiter.call(schedule_path, {"version": 1}, key="missing-interview", status=422)["details"]["field"] == "starts_at"
+    assert recruiter.call(schedule_path, {**interview, "starts_at": "2000-01-01T10:00:00Z"}, key="past-interview", status=422)["error"] == "interview_time_unavailable"
+    booked = recruiter.call(schedule_path, interview, key="schedule-interview")
+    assert booked["next_interview_at"] == day + " 02:00:00" and booked["version"] == 2 and booked["state"] == "submitted"
+    assert recruiter.call(schedule_path, interview, key="schedule-interview") == booked
+    assert recruiter.call(schedule_path, interview, key="stale-interview", status=409)["error"] == "state_conflict"
+    assert recruiter.call(app)["application"]["next_interview_at"] == booked["next_interview_at"]
+    assert recruiter.call(req_path)["applications"][0]["next_interview_location"] == interview["location"]
+    if evidence := os.getenv("HCM_RECRUITMENT_EVIDENCE"):
+        check_candidate_schedule(origin, {**credentials, "email": email}, day, evidence)
+        current = recruiter.call(app)["application"]
+        assert current["version"] == 3 and current["next_interview_at"] == day + " 03:30:00"
+    else:
+        current = recruiter.call(app)["application"]
+    cleared = recruiter.call(schedule_path, {"version": current["version"], "starts_at": None}, key="cancel-interview")
+    assert cleared["next_interview_at"] is None and cleared["next_interview_location"] is None
+    reviewed = recruiter.call(app + "/interview", {"version": cleared["version"], "rating": 4, "notes": "Roster exercise"}, key="review")
     offer_id = recruiter.call(
-        app + "/offer", {"version": 2, "effective_on": "2026-04-01", "monthly_minor": 900000}, key="draft"
+        app + "/offer", {"version": reviewed["version"], "effective_on": "2026-04-01", "monthly_minor": 900000}, key="draft"
     )["offer_id"]
     offer = f"{position}/offers/{offer_id}"
     recruiter.call(offer + "/sign", {"version": 1, "decision_ref": "SIGN-1"}, key="sign", status=404)

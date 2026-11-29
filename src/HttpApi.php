@@ -697,6 +697,7 @@ final class HttpApi
             ),
             'requisitions/apply' => $this->recruitment->apply($actor, $company, $position, $id, $key, $input),
             'applications/interview' => $this->recruitment->interview($actor, $company, $position, $id, $key, $input),
+            'applications/schedule' => $this->recruitment->scheduleInterview($actor, $company, $position, $id, $key, $input),
             'applications/offer' => $this->recruitment->draft($actor, $company, $position, $id, $key, $input),
             'offers/sign', 'offers/accept', 'offers/revoke' => $this->recruitment->decide(
                 $actor, $company, $position, $id, $match[3], $key, $input,

@@ -231,16 +231,53 @@ final class WorkforceBudgets
     public function detail(Access $actor,int $company,int $id): array
     {
         $actor->company($company,'manager','hr','payroll_reviewer');
-        $r = $this->request($actor,$company,$id);
-        if (!array_intersect(['hr','payroll_reviewer'],$actor->roles($company))) {
-            $this->authorizedManager($actor,$company,$r['department_id']);
+        $roles = $actor->roles($company);
+        return $this->db->transaction(function () use ($actor, $company, $id, $roles): array {
+            $request = $this->request($actor, $company, $id);
+            if (!array_intersect(['hr', 'payroll_reviewer'], $roles)) {
+                $this->authorizedManager($actor, $company, $request['department_id']);
+            }
+            $scope = [$actor->groupId, $company, $id];
+            $history = $this->db->rows('SELECT actor_id,snapshot,recorded_at FROM workforce_budget_history
+                WHERE group_id=? AND company_id=? AND request_id=? ORDER BY revision', $scope);
+            foreach ($history as &$item) {
+                $item['snapshot'] = json_decode($item['snapshot'], true, flags: JSON_THROW_ON_ERROR);
+            }
+            unset($item);
+            $reservations = $this->db->rows('SELECT period_start,fte_bp,amount_minor FROM workforce_budget_reservations
+                WHERE group_id=? AND company_id=? AND request_id=? ORDER BY period_start', $scope);
+            $result = ['request' => $request, 'history' => $history, 'reservations' => $reservations];
+            if (in_array('payroll_reviewer', $roles, true)) {
+                $result['approval_preview'] = $this->approvalPreview($request, $reservations);
+            }
+            return $result;
+        }, true);
+    }
+
+    private function approvalPreview(array $request, array $reservations): array
+    {
+        $dates = self::months($request);
+        $limits = array_column($this->db->rows('SELECT period_start,revision,capacity_bp,cost_cap_minor,used_bp,used_minor
+            FROM workforce_budget_limits WHERE group_id=? AND company_id=? AND department_id=? AND period_start BETWEEN ? AND ?',
+            [$request['group_id'], $request['company_id'], $request['department_id'], $dates[0], end($dates)]), null, 'period_start');
+        $reserved = array_column($reservations, null, 'period_start');
+        $months = [];
+        foreach ($dates as $date) {
+            $limit = $limits[$date] ?? null;
+            $incrementBp = $request['fte_bp'] - ($reserved[$date]['fte_bp'] ?? 0);
+            $incrementMinor = $request['monthly_minor'] - ($reserved[$date]['amount_minor'] ?? 0);
+            $remainingBp = $limit === null ? null : $limit['capacity_bp'] - $limit['used_bp'];
+            $remainingMinor = $limit === null ? null : $limit['cost_cap_minor'] - $limit['used_minor'];
+            $months[] = ['period_start' => $date, 'limit_rev' => $limit['revision'] ?? null,
+                'capacity_bp' => $limit['capacity_bp'] ?? null, 'cost_cap_minor' => $limit['cost_cap_minor'] ?? null,
+                'remaining_bp' => $remainingBp, 'remaining_minor' => $remainingMinor,
+                'additional_bp' => $incrementBp, 'additional_minor' => $incrementMinor,
+                'projected_remaining_bp' => $remainingBp === null ? null : $remainingBp - $incrementBp,
+                'projected_remaining_minor' => $remainingMinor === null ? null : $remainingMinor - $incrementMinor];
         }
-        $scope = [$actor->groupId,$company,$id];
-        $history = $this->db->rows('SELECT actor_id,snapshot,recorded_at FROM workforce_budget_history WHERE group_id=? AND company_id=? AND request_id=? ORDER BY revision',$scope);
-        foreach ($history as &$item) {
-            $item['snapshot'] = json_decode($item['snapshot'],true,flags:JSON_THROW_ON_ERROR);
-        }
-        return ['request'=>$r,'history'=>$history,'reservations'=>$this->db->rows('SELECT period_start,fte_bp,amount_minor FROM workforce_budget_reservations
-            WHERE group_id=? AND company_id=? AND request_id=? ORDER BY period_start',$scope)];
+        return ['year' => (int) substr($dates[0], 0, 4), 'budget_rev' => $request['revision'],
+            'annual_impact_minor' => $request['monthly_minor'] * $request['months'],
+            'additional_minor' => array_sum(array_column($months, 'additional_minor')),
+            'reserved_minor' => array_sum(array_column($reservations, 'amount_minor')), 'months' => $months];
     }
 }

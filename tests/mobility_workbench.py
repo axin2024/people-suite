@@ -53,6 +53,36 @@ def snapshot(page, directory, label):
         page.screenshot(path=directory / f"{label}-{page.viewport_size['width']}.png", full_page=True)
 
 
+def check_budget(page, origin, record, directory, approve):
+    login(page, record, record["finance"], keyboard=True)
+    activate(page, button(page, "部门岗位预算"), keyboard=True)
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=str(record["budget_id"]), exact=True))
+    activate(page, row.get_by_role("button", name="办理", exact=True), keyboard=True)
+    summary = page.get_by_role("heading", name="审批额度与年度影响", exact=True).locator("..")
+    expect(summary).to_contain_text("¥9,000.00")
+    january = summary.get_by_role("row").filter(has_text="2027-01")
+    expect(january.get_by_role("cell", name="1 FTE · ¥1,800.00", exact=True)).to_have_count(2)
+    expect(january.get_by_role("cell", name="1 FTE · ¥1,500.00", exact=True)).to_be_visible()
+    expect(january.get_by_role("cell", name="0 FTE · ¥300.00", exact=True)).to_be_visible()
+    history = page.get_by_role("heading", name="历次测算与决定", exact=True).locator("..")
+    expect(history).to_contain_text("¥10,800.00")
+    expect(history).to_contain_text("¥9,000.00")
+    expect(history).to_contain_text("待调整")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    snapshot(page, directory, "finance-budget-preview")
+    if approve:
+        page.get_by_label("办理意见", exact=True).fill("批准上半年额度")
+        activate(page, button(page, "按月锁定额度"), keyboard=True)
+        expect(button(page, "按月锁定额度")).to_have_count(0)
+        response = page.request.get(f"{origin}/api/companies/{record['company_id']}/workforce/budgets/{record['budget_id']}")
+        assert response.status == 200
+        preview = response.json()["approval_preview"]
+        assert (preview["budget_rev"], preview["reserved_minor"], preview["additional_minor"]) == (6, 900000, 0)
+        assert all(month["projected_remaining_minor"] == 30000 for month in preview["months"])
+        expect(summary).to_contain_text("¥0.00")
+        snapshot(page, directory, "finance-budget-approved")
+
+
 def apply_for_opening(page, record, directory):
     login(page, record, record["employee"], keyboard=True)
     activate(page, button(page, "内部人才市场"), keyboard=True)
@@ -306,7 +336,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
     parser.add_argument("evidence", type=Path, nargs="?")
-    parser.add_argument("--stage", choices=("apply", "compare", "skills", "before-signing", "after-source", "final"), default="final")
+    parser.add_argument("--stage", choices=("apply", "compare", "skills", "budget", "before-signing", "after-source", "final"), default="final")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--chrome")
     parser.add_argument("--screenshot")
@@ -336,6 +366,10 @@ if __name__ == "__main__":
                     elif args.stage == "skills":
                         page = open_page(width)
                         check_skills(page, args.origin, record, args.evidence_dir)
+                        page.context.close()
+                    elif args.stage == "budget":
+                        page = open_page(width)
+                        check_budget(page, args.origin, record, args.evidence_dir, width == WIDTHS[-1])
                         page.context.close()
                     else:
                         signed = args.stage == "after-source"

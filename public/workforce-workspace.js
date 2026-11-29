@@ -80,17 +80,28 @@ async function planning(ctx, route={}) {
 async function budgets(ctx, route={}) {
     const url=ctx.base+"/workforce/budgets";
     if (route?.id) {
-        const {request:r,history,reservations}=await ctx.request(url+"/"+route.id);
+        const {request:r,history,reservations,approval_preview:preview}=await ctx.request(url+"/"+route.id);
+        const amount = value => money(ctx.company, value);
         const panels=[panel("预算单 #"+r.id,facts([["当前状态",states[r.state]],["部门 / 岗位",r.department_id+" / "+r.position_id],
-            ["职级",r.grade],["申请全职当量",fte(r.fte_bp)],["月度成本",money(ctx.company,r.monthly_minor)]]),button("返回列表",()=>ctx.go({})))];
+            ["职级",r.grade],["申请全职当量",fte(r.fte_bp)],["月度成本",amount(r.monthly_minor)],["起始月份",r.start_month.slice(0,7)],
+            ["预算修订",r.revision]]),button("返回列表",()=>ctx.go({})))];
+        if (preview) {
+            const allowance = (units, minor) => units === null ? "未设置额度" : `${fte(units)} FTE · ${amount(minor)}`;
+            panels.push(panel("审批额度与年度影响",facts([["预算年度",preview.year],["年度申请成本",amount(preview.annual_impact_minor)],
+                ["待新增预留",amount(preview.additional_minor)],["本单已预留",amount(preview.reserved_minor)]]),
+                table(["月份","现有余量","本次新增","批准后余量","原额度上限","额度修订"],preview.months.map(row=>[
+                    row.period_start.slice(0,7),allowance(row.remaining_bp,row.remaining_minor),allowance(row.additional_bp,row.additional_minor),
+                    allowance(row.projected_remaining_bp,row.projected_remaining_minor),allowance(row.capacity_bp,row.cost_cap_minor),row.limit_rev]))));
+        }
         const operation=(label,fields,actions,make)=>panels.push(panel(label,ctx.form(fields,actions,(action,body,key)=>
             ctx.request(url+"/"+r.id+"/"+action,{...make(body),budget_rev:r.revision},key),()=>ctx.go({id:r.id},"办理结果已保存。"))));
         if (r.state==="submitted"&&has(ctx.company,"hr")) operation("人力复核",[field("核定职级","grade",{value:r.grade}),note()],[["review","确认职级"]],b=>b);
         if (r.state==="reviewed"&&has(ctx.company,"payroll_reviewer")) operation("财务办理",[note()],[["approve","按月锁定额度"],["return","退回调整",true]],b=>b);
         if (r.state==="adjustment"&&has(ctx.company,"manager")) operation("调整测算",[...terms(r),note()],[["revise","提交新测算"]],asDate);
-        panels.push(panel("历次测算与决定",table(["修订","状态","职级","月度成本","月份","办理人","意见","额度不足月份"],
-            history.map(({actor_id,snapshot:s})=>[s.budget_rev,states[s.state],s.grade,money(ctx.company,s.monthly_minor),s.start_month+" 起 "+s.months+" 个月",actor_id,s.reason,s.shortfall_month]))),
-            panel("已预留额度",table(["月份","全职当量","金额"],reservations.map(v=>[v.period_start,fte(v.fte_bp),money(ctx.company,v.amount_minor)]))));
+        panels.push(panel("历次测算与决定",table(["修订","年度申请成本","状态","职级","月度成本","已预留成本","月份","办理人","意见","额度不足月份"],
+            history.map(({actor_id,snapshot:s})=>[s.budget_rev,amount(s.monthly_minor*s.months),states[s.state],s.grade,amount(s.monthly_minor),
+                amount(s.reserved_minor),s.start_month+" 起 "+s.months+" 个月",actor_id,s.reason,s.shortfall_month]))),
+            panel("已预留额度",table(["月份","全职当量","金额"],reservations.map(v=>[v.period_start,fte(v.fte_bp),amount(v.amount_minor)]))));
         return panels;
     }
     const data=await ctx.request(url);

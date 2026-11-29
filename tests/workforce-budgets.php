@@ -32,12 +32,33 @@ verify($loser['shortfall_month']==='2027-07-01' && $loser['reserved_minor']===0,
 $readback = $budgets->detail($budgetManager,$alpha,$winner['request_id']);
 verify(array_column($readback['reservations'],'period_start')===['2027-07-01','2027-08-01','2027-09-01','2027-10-01','2027-11-01','2027-12-01']
     && $winner['reserved_minor']===1080000,'The six month appointment only reserves July through December.');
+verify(!isset($readback['approval_preview']), 'Department managers do not receive the finance allowance preview.');
+$used = $budgets->detail($financeReviewer, $alpha, $winner['request_id'])['approval_preview'];
+verify($used['reserved_minor'] === 1080000 && $used['additional_minor'] === 0 &&
+    $used['months'][0]['projected_remaining_minor'] === 0, 'An approved application is not counted twice.');
 verify($budgets->change($financeReviewer,$alpha,$winner['request_id'],'approve','race-'.$winner['request_id'],
     ['budget_rev'=>2,'reason'=>'Validate the last available headcount'])['request_id']===$winner['request_id'],'Settlement replay returns the original decision.');
 $revised = $budgets->change($budgetManager,$alpha,$loser['request_id'],'revise','revise-budget',
     array_replace($requested,['budget_rev'=>3,'reason'=>'提前至上半年','start_month'=>'2027-01-01','monthly_minor'=>150000]));
 $budgets->change($actor,$alpha,$loser['request_id'],'review','new-review',['grade'=>'P3','budget_rev'=>4,'reason'=>'复核调整版']);
-$approved = $budgets->change($financeReviewer,$alpha,$loser['request_id'],'approve','new-approval',['budget_rev'=>5,'reason'=>'批准上半年额度']);
+$before = $budgets->detail($financeReviewer, $alpha, $loser['request_id'])['approval_preview'];
+verify($before['budget_rev'] === 5 && $before['annual_impact_minor'] === 900000 && $before['additional_minor'] === 900000 &&
+    $before['reserved_minor'] === 0 && $before['months'][0]['remaining_minor'] === 180000 &&
+    $before['months'][0]['projected_remaining_minor'] === 30000, 'Read the current and proposed allowance for the revised budget.');
+if ($origin = getenv('HCM_MOVE_BROWSER')) {
+    $command = ['python', '-B', __DIR__ . '/mobility_workbench.py', $origin, '--stage', 'budget'];
+    if ($evidence = getenv('HCM_MOVE_EVIDENCE')) array_push($command, '--evidence-dir', dirname($evidence));
+    if ($chrome = getenv('HCM_MOVE_CHROME')) array_push($command, '--chrome', $chrome);
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => STDOUT, 2 => STDERR], $pipes);
+    verify(is_resource($process), 'Start the budget browser rehearsal.');
+    fwrite($pipes[0], json_encode(['group' => $group, 'company_id' => $alpha, 'budget_id' => $loser['request_id'],
+        'finance' => 'finance@example.test'], JSON_THROW_ON_ERROR));
+    fclose($pipes[0]);
+    verify(proc_close($process) === 0, 'Approve the revised budget in the browser.');
+    $approved = $budgets->detail($financeReviewer, $alpha, $loser['request_id'])['history'][5]['snapshot'];
+} else {
+    $approved = $budgets->change($financeReviewer,$alpha,$loser['request_id'],'approve','new-approval',['budget_rev'=>5,'reason'=>'批准上半年额度']);
+}
 $changes = $budgets->detail($actor,$alpha,$loser['request_id'])['history'];
 verify($revised['budget_rev']===4 && $changes[0]['snapshot']['monthly_minor']===180000 && $changes[3]['snapshot']['monthly_minor']===150000
     && $approved['reserved_minor']===900000,'Revised costs and prior decisions remain in the request history.');

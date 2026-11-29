@@ -64,6 +64,14 @@ $browserStage=function (string $stage,array $data) use ($browserOrigin,$browserR
     if (proc_close($process)!==0) throw new RuntimeException('Mobility browser failed at '.$stage);
     return json_decode($output,true,flags:JSON_THROW_ON_ERROR);
 };
+if ($browserOrigin) {
+    $otherReviewer=$accounts->createAccount($actor->groupId,'other-skills-reviewer@example.test','Other skills reviewer',DEMO_PASSWORD);
+    $organization->grantRole($actor,$alpha,$otherReviewer,'hr');
+    $db->run('SET timestamp=DEFAULT');
+    $browserStage('skills',['employee'=>$employeeEmails[$member->accountId],'reviewer_id'=>$actor->accountId,
+        'expires'=>$skills->today($actor,$alpha),'other_reviewer'=>'other-skills-reviewer@example.test']);
+    $db->run("SET timestamp=UNIX_TIMESTAMP('2027-06-15 03:00:00')");
+}
 $candidates=[];
 foreach ([[$member,$employmentId],[$otherMember,$extra['employment_id']]] as $index=>[$employee,$employment]) {
     $email=$employeeEmails[$employee->accountId];

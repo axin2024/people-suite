@@ -120,6 +120,87 @@ def compare_opening(page, record, directory):
     snapshot(page, directory, "opening-evidence-comparison")
 
 
+def check_skills(page, origin, record, directory):
+    width = page.viewport_size["width"]
+    code = f"QA{width}"
+    name = f"证书核验 {width}"
+    proof = f"SKILL-PROOF-{width}"
+    root = f"{origin}/api/companies/{record['company_id']}/talent/skills"
+
+    def open_skills(email):
+        login(page, record, email, keyboard=True)
+        activate(page, button(page, "技能与证据"), keyboard=True)
+
+    def card_in(group):
+        panel = page.get_by_role("heading", name=group, exact=True).locator("xpath=..")
+        return panel.get_by_role("article").filter(has=page.get_by_role("heading", name=name, exact=True))
+
+    def edit(control, value):
+        tab_to(page, control)
+        control.fill(value)
+
+    open_skills(record["employee"])
+    for label, value in [("技能代码", code), ("作品或证书名称", name), ("作品地址或证据编号", proof),
+                         ("独立评审人账号编号", str(record["reviewer_id"]))]:
+        edit(page.get_by_label(label, exact=True), value)
+    with page.expect_response(lambda response: response.url == root and response.request.method == "POST") as added:
+        activate(page, button(page, "提交验证"), keyboard=True)
+    entry = added.value.json()
+    assert added.value.ok and entry["state"] == "submitted" and entry["visibility"] == "private", entry
+    pending = card_in("待核验的证据")
+    expect(pending.get_by_text(proof, exact=True)).not_to_be_visible()
+    activate(page, pending.locator("summary"), keyboard=True)
+    expect(pending.get_by_text(proof, exact=True)).to_be_visible()
+    expect(card_in("已验证的证据")).to_have_count(0)
+    assert (page.request.get(root + "/mine?state=unknown")).status == 422
+    activate(page, button(page, "退出"), keyboard=True)
+
+    open_skills(record["other_reviewer"])
+    expect(page.get_by_text("暂无分配给你的核验", exact=True)).to_be_visible()
+    assert (page.request.get(root + "/review")).json()["items"] == []
+    activate(page, button(page, "退出"), keyboard=True)
+
+    open_skills("admin@example.test")
+    inbox = card_in("分配给我的验证")
+    expect(inbox.get_by_text(proof, exact=True)).not_to_be_visible()
+    activate(page, inbox.locator("summary"), keyboard=True)
+    expect(inbox.get_by_text(proof, exact=True)).to_be_visible()
+    edit(inbox.get_by_label("有效至（通过时必填）"), record["expires"])
+    edit(inbox.get_by_label("核验说明", exact=True), "已核对合成证书和编号")
+    with page.expect_response(f"{root}/{entry['evidence_id']}/review") as reviewed:
+        activate(page, inbox.get_by_role("button", name="通过", exact=True), keyboard=True)
+    review = reviewed.value.json()
+    assert reviewed.value.ok and review["evidence_id"] == entry["evidence_id"] and review["verified_until"] == record["expires"], review
+    assert not page.request.get(root + f"/search?skill={code}").json()["items"]
+    activate(page, button(page, "退出"), keyboard=True)
+
+    open_skills(record["employee"])
+    verified = card_in("已验证的证据")
+    expect(verified.get_by_text("今日到期", exact=True)).to_be_visible()
+    expect(pending).to_have_count(0)
+    activate(page, verified.locator("summary"), keyboard=True)
+    expect(verified.get_by_text(proof, exact=True)).to_be_visible()
+    expect(verified.get_by_text(str(entry["evidence_id"]), exact=True)).to_be_visible()
+    visibility = verified.get_by_label("可见范围", exact=True)
+    tab_to(page, visibility)
+    visibility.select_option("group")
+    with page.expect_response(f"{root}/{entry['evidence_id']}/visibility") as shared:
+        activate(page, verified.get_by_role("button", name="保存可见范围"), keyboard=True)
+    recorded = shared.value.json()
+    assert shared.value.ok and recorded["evidence_id"] == entry["evidence_id"] and recorded["visibility"] == "group", recorded
+    expect(verified.get_by_text(f"{code} · 集团内部", exact=True)).to_be_visible()
+    activate(page, verified.locator("summary"), keyboard=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if directory:
+        verified.screenshot(path=directory / f"skill-evidence-{width}.png")
+    activate(page, button(page, "退出"), keyboard=True)
+
+    open_skills("admin@example.test")
+    other_company = f"{origin}/api/companies/{record['other_company_id']}/talent/skills"
+    results = page.request.get(other_company + f"/search?skill={code}").json()["items"]
+    assert len(results) == 1 and results[0]["id"] == entry["evidence_id"] and results[0]["verified_until"] == record["expires"]
+
+
 def check_pending(page, record, actor, signed, directory):
     login(page, record, record[actor], keyboard=True)
     open_move(page, record["move"], keyboard=True)
@@ -225,7 +306,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
     parser.add_argument("evidence", type=Path, nargs="?")
-    parser.add_argument("--stage", choices=("apply", "compare", "before-signing", "after-source", "final"), default="final")
+    parser.add_argument("--stage", choices=("apply", "compare", "skills", "before-signing", "after-source", "final"), default="final")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--chrome")
     parser.add_argument("--screenshot")
@@ -251,6 +332,10 @@ if __name__ == "__main__":
                     elif args.stage == "compare":
                         page = open_page(width)
                         compare_opening(page, record, args.evidence_dir)
+                        page.context.close()
+                    elif args.stage == "skills":
+                        page = open_page(width)
+                        check_skills(page, args.origin, record, args.evidence_dir)
                         page.context.close()
                     else:
                         signed = args.stage == "after-source"

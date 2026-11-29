@@ -777,7 +777,7 @@ final class HttpApi
         }
         if ($method==='GET') {
             if (in_array($path,['skills/mine','skills/review'],true)) {
-                return [200,$skills->inbox($actor,$company,substr($path,7),$after)];
+                return [200,$skills->inbox($actor,$company,substr($path,7),$after,$path==='skills/mine'?($_GET['state'] ?? null):null)];
             }
             if ($path==='skills/search') return [200,$skills->search($actor,$company,Input::code($_GET['skill'] ?? null,'skill'),$after)];
             if (in_array($path,['market','panel'],true)) return [200,$market->listing($actor,$company,$path,$after)];

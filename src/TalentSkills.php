@@ -90,7 +90,7 @@ final class TalentSkills
         });
     }
 
-    public function inbox(Access $actor,int $company,string $mode,int $after): array
+    public function inbox(Access $actor,int $company,string $mode,int $after,mixed $state=null): array
     {
         if ($mode==='mine') {
             $p=$this->employee($actor,$company);
@@ -102,9 +102,18 @@ final class TalentSkills
             $who=$actor->accountId;
         }
         $today=$this->today($actor,$company);
+        $scope=[$today,$actor->groupId,$company,$who];
+        if ($mode==='mine' && $state!==null) {
+            if (!in_array($state,['submitted','verified','rejected'],true)) {
+                throw new BusinessError(422,'invalid_field',['field'=>'state']);
+            }
+            $where.=' AND state=?';
+            $scope[]=$state;
+        }
+        $scope[]=$after;
         return ['items'=>$this->db->rows("SELECT id,skill,title,evidence_ref,visibility,state,revision,verified_until,review_notes,reviewer_id,
             CASE WHEN verified_until IS NULL THEN NULL ELSE DATEDIFF(verified_until,?) END remaining_days FROM skill_evidence
-            WHERE group_id=? AND company_id=? AND $where AND id>? ORDER BY id LIMIT 100",[$today,$actor->groupId,$company,$who,$after])];
+            WHERE group_id=? AND company_id=? AND $where AND id>? ORDER BY id LIMIT 100",$scope)];
     }
 
     public function search(Access $actor,int $company,string $code,int $after): array

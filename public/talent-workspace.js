@@ -102,21 +102,66 @@ async function moveDetails(ctx,path) {
     return content;
 }
 
+function evidenceCards(items, render, emptyText) {
+    if (!items.length) return empty(emptyText);
+    const cards=node("div",null,"candidate-cards");
+    for (const evidence of items) cards.append(render(evidence));
+    return cards;
+}
+
+function evidenceCard(evidence) {
+    const card=node("article",null,"candidate-card skill-evidence");
+    card.append(node("h3",evidence.title),node("p",`${evidence.skill} · ${vis[evidence.visibility]}`));
+    return card;
+}
+
+function evidenceDetails(evidence) {
+    const details=node("details");
+    details.append(node("summary","查看证据详情"),facts([
+        ["证据编号",evidence.id],["凭据",evidence.evidence_ref],["指定评审人账号",evidence.reviewer_id],
+        ["核验说明",evidence.review_notes],
+    ]));
+    return details;
+}
+
 async function skills(ctx,route={}) {
     const path=ctx.base+"/talent/skills";
     const result=[];
     if (has(ctx.company,"employee")) {
-        const mine=await ctx.list("我的技能与作品",path+"/mine","items",["技能","作品 / 凭据","状态","有效期","可见范围"],r=>
-            [r.skill,r.title+" · "+r.evidence_ref,labels[r.state],r.verified_until ? r.verified_until+"（剩余 "+r.remaining_days+" 天）":"—",
-                ctx.form([visField(r.visibility)],[["save","保存可见范围"]],(_,b,k)=>ctx.request(path+"/"+r.id+"/visibility",{...b,revision:r.revision},k),()=>ctx.go({},"可见范围已更新。"))]);
-        result.push(mine,panel("登记证据",ctx.form([field("技能代码","skill",{value:route?.skill}),field("作品或证书名称","title"),
+        const ownEvidence=r=>{
+            const card=evidenceCard(r);
+            if (r.verified_until) {
+                const days=r.remaining_days;
+                const warning=days<0?"已过期":days===0?"今日到期":days<=30?`${days} 天后到期`:null;
+                card.append(node("p",`有效至 ${r.verified_until}`));
+                if (warning) card.append(node("p",warning,"skill-expiry"));
+            }
+            const details=evidenceDetails(r);
+            details.append(ctx.form([visField(r.visibility)],[["save","保存可见范围"]],
+                (_,b,k)=>ctx.request(path+"/"+r.id+"/visibility",{...b,revision:r.revision},k),()=>ctx.go({},"可见范围已更新。")));
+            card.append(details);
+            return card;
+        };
+        const sections=[["verified","已验证的证据","暂无已验证证据"],
+            ["submitted","待核验的证据","暂无待核验证据"],["rejected","未通过的证据","暂无未通过证据"]];
+        result.push(...await Promise.all(sections.map(([state,title,emptyText])=>
+            ctx.list(title,`${path}/mine?state=${state}`,"items",[],null,emptyText,{render:items=>evidenceCards(items,ownEvidence,emptyText)}))));
+        result.push(panel("登记证据",ctx.form([field("技能代码","skill",{value:route?.skill}),field("作品或证书名称","title"),
             field("作品地址或证据编号","evidence_ref"),num("独立评审人账号编号","reviewer_id"),visField()],[["submit","提交验证"]],
             (_,b,k)=>ctx.request(path,b,k),()=>ctx.go({},"已提交给指定评审人。"))));
     }
     if (has(ctx.company,"hr")) {
-        result.push(await ctx.list("分配给我的验证",path+"/review","items",["技能","作品","凭据","验证决定"],r=>
-            [r.skill,r.title,r.evidence_ref,ctx.form([field("有效至（通过时必填）","verified_until",{type:"date",required:false}),notes("核验说明","notes")],
-                [["verified","通过"],["rejected","退回",true]],(action,b,k)=>ctx.request(path+"/"+r.id+"/review",{...b,revision:r.revision,decision:action},k),()=>ctx.go({},"核验已记录。"))]));
+        const assignedEvidence=r=>{
+            const card=evidenceCard(r);
+            const details=evidenceDetails(r);
+            details.append(ctx.form([field("有效至（通过时必填）","verified_until",{type:"date",required:false}),notes("核验说明","notes")],
+                [["verified","通过"],["rejected","退回",true]],(action,b,k)=>ctx.request(path+"/"+r.id+"/review",{...b,revision:r.revision,decision:action},k),()=>ctx.go({},"核验已记录。")));
+            card.append(details);
+            return card;
+        };
+        const noReviews="暂无分配给你的核验";
+        result.push(await ctx.list("分配给我的验证",path+"/review","items",[],null,noReviews,
+            {render:items=>evidenceCards(items,assignedEvidence,noReviews)}));
         result.push(panel("按已验证技能查询",ctx.form([field("技能代码","skill",{value:route?.query})],[["search","查询"]],
             async (_,b)=>b.skill,q=>ctx.go({query:q}))));
         if (route?.query) result.push(await ctx.list("员工授权可见的证据",path+"/search?skill="+encodeURIComponent(route.query),"items",

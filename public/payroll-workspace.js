@@ -90,7 +90,8 @@ async function payrollRuns(ctx, route) {
         result.push(panel("试算摘要", facts([
             ["计薪规则编号", trial.rule_id], ["考勤水位", trial.attendance_watermark], ["应计人数", trial.eligible_count],
             ["阻断人数", trial.blocked_count], ["正常应发", amount(ctx, trial.gross_minor)],
-            ["净补差", amount(ctx, trial.adjustment_minor)], ["实付合计", amount(ctx, trial.payable_minor)],
+            ["补差涉及人数", trial.adjustment_employee_count], ["净补差", amount(ctx, trial.adjustment_minor)],
+            ["实付合计", amount(ctx, trial.payable_minor)],
             ["部门成本合计", amount(ctx, trial.total_cost_minor)],
         ])));
         result.push(await ctx.list("员工工资单", path, "payslips",

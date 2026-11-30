@@ -183,14 +183,17 @@ final class PayrollAdjustments
     public function totals(array $scope, int $trial): array
     {
         $totals = $this->db->row(
-            'SELECT COALESCE(SUM(a.gross_delta_minor),0) AS gross, COALESCE(SUM(a.withholding_delta_minor),0) AS withholding
+            'SELECT COALESCE(SUM(a.gross_delta_minor),0) AS gross, COALESCE(SUM(a.withholding_delta_minor),0) AS withholding,
+                    COUNT(DISTINCT w.employee_id) AS employees
              FROM payroll_trial_adjustments t JOIN payroll_adjustments a
              ON a.group_id=t.group_id AND a.company_id=t.company_id AND a.id=t.adjustment_id
              JOIN payslips p ON p.group_id=t.group_id AND p.company_id=t.company_id AND p.id=t.payslip_id
+             JOIN employments w ON w.group_id=p.group_id AND w.company_id=p.company_id AND w.id=p.employment_id
              WHERE t.group_id=? AND t.company_id=? AND t.trial_id=? AND p.state=?',
             [...$scope, $trial, 'ready'],
         );
         return [
+            'adjustment_employee_count' => (int) $totals['employees'],
             'gross_adjustment_minor' => (int) $totals['gross'],
             'withholding_adjustment_minor' => (int) $totals['withholding'],
             'adjustment_minor' => (int) $totals['gross'] - (int) $totals['withholding'],

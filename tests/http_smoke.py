@@ -672,6 +672,46 @@ def payroll_trial(admin, origin, credentials, company, employment, department_id
     return maker, reviewer, employee, other_employee, run_path, final[0]["id"], closed["digest"]
 
 
+def check_retro_preview(reviewer, company, directory):
+    from mobility_workbench import activate, button, WIDTHS
+    from playwright.sync_api import expect, sync_playwright
+
+    output = Path(directory)
+    output.mkdir(parents=True, exist_ok=True)
+    cookies = [
+        {"name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path}
+        for cookie in reviewer.cookies
+    ]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.getenv("HCM_PAYROLL_CHROME"))
+        for width in WIDTHS:
+            context = browser.new_context(viewport={"width": width, "height": 850})
+            context.add_cookies(cookies)
+            page = context.new_page()
+            page.goto(reviewer.origin)
+            page.get_by_label("当前法人").select_option(company.rsplit("/", 1)[-1])
+            activate(page, button(page, "薪资账期"), keyboard=True)
+            for month, count, difference in (("2026-05", "1", "¥300.00"), ("2026-04", "0", "¥0.00")):
+                row = page.get_by_role("row").filter(has_text=month)
+                activate(page, row.get_by_role("button", name="查看账期"), keyboard=True)
+                expect(page.get_by_text(month + " 薪资账期", exact=True)).to_be_visible()
+                count_value = page.get_by_text("补差涉及人数", exact=True).locator("xpath=following-sibling::dd[1]")
+                diff_value = page.get_by_text("净补差", exact=True).locator("xpath=following-sibling::dd[1]")
+                expect(count_value).to_have_text(count)
+                expect(diff_value).to_have_text(difference)
+                close = button(page, "确认封账")
+                if month == "2026-05":
+                    expect(close).to_be_visible()
+                    assert count_value.evaluate("(value, action) => Boolean(value.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING)", close.element_handle())
+                    page.screenshot(path=output / f"retro-before-close-{width}.png", full_page=True)
+                else:
+                    expect(close).to_have_count(0)
+                activate(page, button(page, "返回账期列表"), keyboard=True)
+            context.close()
+        browser.close()
+    print("Payroll reviewer confirmed one affected person and ¥300.00 before closure, and zero for April, at 1366 and 390 px.")
+
+
 def retro_trial(company, original, department_id):
     maker, reviewer, employee, other_employee, april_path, original_id, original_digest = original
     payroll = company + "/payroll"
@@ -687,7 +727,7 @@ def retro_trial(company, original, department_id):
     cut = maker.call(company + "/attendance/watermark")["watermark"]
     trial_input = {"version": run["version"], "rule_id": rule, "attendance_watermark": cut}
     empty = maker.call(may_path + "/trial", trial_input, key="may-empty-trial")
-    assert empty["eligible_count"] == 0 and empty["payable_minor"] == 0
+    assert empty["eligible_count"] == 0 and empty["payable_minor"] == 0 and empty["adjustment_employee_count"] == 0
 
     adjustment = {
         "original_payslip_id": original_id, "original_line_no": 1, "decision_ref": "APRIL-RATE-CORRECTION",
@@ -726,11 +766,14 @@ def retro_trial(company, original, department_id):
     assert trial["eligible_count"] == 1 and trial["gross_minor"] == 0 and trial["blocked_count"] == 0
     assert trial["gross_adjustment_minor"] == trial["payable_minor"] == trial["total_cost_minor"] == 30000
     summary = reviewer.call(may_path)
-    assert summary["trial"]["payable_minor"] == 30000 and len(summary["payslips"]) == 1
+    assert summary["trial"]["payable_minor"] == 30000 and summary["trial"]["adjustment_employee_count"] == 1
+    assert len(summary["payslips"]) == 1
     new_id = summary["payslips"][0]["id"]
     may_slip_path = f"{employee_path}/{new_id}"
     employee.call(may_slip_path, status=404)
     submitted = maker.call(may_path + "/submit", {**review_input, "version": trial["version"]}, key="may-submit")
+    if evidence := os.getenv("HCM_PAYROLL_EVIDENCE"):
+        check_retro_preview(reviewer, company, evidence)
     closed = reviewer.call(may_path + "/close", {**review_input, "version": submitted["version"], "decision_ref": "MAY-CLOSE"}, key="may-close")
     assert reviewer.call(may_path + "/verify-closure")["valid"]
     reviewer.call(may_path + "/publish", {**review_input, "version": closed["version"], "decision_ref": "MAY-PUBLISH"}, key="may-publish")

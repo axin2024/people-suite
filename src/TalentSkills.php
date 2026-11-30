@@ -10,11 +10,12 @@ final class TalentSkills
     {
     }
 
-    public function today(Access $actor,int $company): string
+    public function today(Access $actor,int $company,?\DateTimeImmutable $instant=null): string
     {
         $clock=$this->db->row('SELECT timezone,UTC_TIMESTAMP() utc_now FROM companies WHERE group_id=? AND id=?',[$actor->groupId,$company])
             ?? throw new BusinessError(404,'company_not_found');
-        return (new \DateTimeImmutable($clock['utc_now'],new \DateTimeZone('UTC')))->setTimezone(new \DateTimeZone($clock['timezone']))->format('Y-m-d');
+        $instant ??= new \DateTimeImmutable($clock['utc_now'],new \DateTimeZone('UTC'));
+        return $instant->setTimezone(new \DateTimeZone($clock['timezone']))->format('Y-m-d');
     }
 
     public function employee(Access $actor,int $company): array

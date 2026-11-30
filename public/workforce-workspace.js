@@ -110,6 +110,9 @@ async function budgets(ctx, route={}) {
         const panels=[panel("预算单 #"+r.id,facts([["当前状态",states[r.state]],["部门 / 岗位",r.department_id+" / "+r.position_id],
             ["职级",r.grade],["申请全职当量",fte(r.fte_bp)],["月度成本",amount(r.monthly_minor)],["起始月份",r.start_month.slice(0,7)],
             ["预算修订",r.revision]]),button("返回列表",()=>ctx.go({})))];
+        if (r.state==="approved" && Number(r.fte_bp)===10000 && has(ctx.company,"hr")) {
+            panels[0].append(button("查看招聘编制",()=>ctx.navigate("onboarding",{approval:r.id})));
+        }
         if (preview) {
             const allowance = (units, minor) => units === null ? "未设置额度" : `${fte(units)} FTE · ${amount(minor)}`;
             panels.push(panel("审批额度与年度影响",facts([["预算年度",preview.year],["年度申请成本",amount(preview.annual_impact_minor)],

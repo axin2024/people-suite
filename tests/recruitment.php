@@ -200,6 +200,8 @@ $outsider = $accounts->session($outside['group_id'], $outside['account_id']);
 reject(fn() => $organization->grantRole($outsider, $alpha, $outsider->accountId, 'hr'), 'company_not_found');
 reject(fn() => $recruitment->dossier($outsider, $alpha, $position, $a1['application_id']), 'company_not_found');
 
+require __DIR__ . '/onboarding.php';
+
 echo "Organization, recruitment and leave passed, including independent MySQL sessions competing for a slot and for the last leave day.\n";
 
 function verify(bool $condition, string $description): void

@@ -47,6 +47,7 @@ final class InternalMoves
             $funding=$this->db->row('SELECT fte_bp FROM workforce_budget_reservations WHERE group_id=? AND company_id=? AND request_id=? AND period_start=?',
                 [$actor->groupId,$company,$o['budget_id'],$month]);
             if (!$funding) throw new BusinessError(409,'move_budget_month_unfunded');
+            (new HiringFunding($this->db, $this->org))->available($actor, $company, (int) $o['budget_id'], $date);
             if ($a['source_company_id']===$company && !$this->covered($actor->groupId,$company,$a['employment_id'],$date))
                 throw new BusinessError(409,'move_contract_conflict');
             $matching=(new InternalMarket($this->db,$this->ops))->match($o,$a['source_company_id'],$a['employee_id'],$date);

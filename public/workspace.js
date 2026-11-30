@@ -6,6 +6,7 @@ import { performancePages } from "./performance-workspace.js";
 import { talentPages } from "./talent-workspace.js";
 import { workforcePages } from "./workforce-workspace.js";
 import { recruitmentPages } from "./recruitment-workspace.js";
+import { onboardingPages } from "./onboarding-workspace.js";
 
 const $ = (id) => document.getElementById(id);
 const view = $("view");
@@ -13,7 +14,7 @@ const toolbar = $("section-tools");
 const state = { csrf: "", principal: null, company: null, page: "", organizationDate: null, revision: 0 };
 
 const requestKinds = { employment_certificate: "任职证明", name_correction: "姓名更正", other: "其他人事服务" };
-const roles = { hr: "人事", recruiter: "招聘专员", manager: "直属主管", payroll_maker: "薪资制单", payroll_reviewer: "薪资复核", employee: "员工" };
+const roles = { hr: "人事", recruiter: "招聘专员", manager: "直属主管", payroll_maker: "薪资制单", payroll_reviewer: "薪资复核", employee: "员工", onboarding_support: "入职支持" };
 const taskNames = { HANDOVER: "业务交接", ACCESS: "权限与资源清点", EQUIPMENT: "设备归还确认", PAYROLL: "薪资结算确认" };
 const blockerKinds = { task: "交接清单", employee_request: "员工申请", leave: "请假", shift: "排班", payslip_inquiry: "工资核对" };
 const errors = {
@@ -66,6 +67,18 @@ const errors = {
     offer_state_conflict: "录用状态或版本已变化，请刷新后核对。",
     offer_decision_conflict: "此决定编号已被使用。",
     budget_not_found: "所选生效日没有有效编制预算。",
+    outside_approved_hiring_period: "该岗位或日期超出已批准的编制区间。",
+    approved_hiring_department_changed: "该日期的岗位成本中心与编制审批不一致。",
+    approved_hiring_capacity_exhausted: "该编制已有预占或任职，当前录用状态未变。",
+    approved_hiring_month_unfunded: "该月份缺少完整的编制预留。",
+    onboarding_plan_exists: "这份录用已有入职计划。",
+    onboarding_plan_required: "请在待入职工作区办理这份录用。",
+    onboarding_plan_state_changed: "入职计划已更新，请刷新详情。",
+    onboarding_not_due: "计划需齐备资料并达到法人业务日期才能生效。",
+    onboarding_start_in_past: "请选择法人今天或未来的入职日期。",
+    onboarding_identity_conflict: "候选人、员工编号或账号指向不同人员。请核对身份后继续。",
+    onboarding_identity_or_contract_conflict: "员工账号、编号或合同编号已被占用。请核对资料。",
+    onboarding_support_not_found: "该账号在本法人没有启用的入职支持角色。",
     budget_period_overlap: "编制预算与已有预算期间重叠。",
     empty_budget_period: "预算截止日须晚于开始日。",
     headcount_exhausted: "生效区间内编制不足，请核对岗位编制。",
@@ -240,6 +253,7 @@ const pages = [
     ...employmentPages,
     ...recruitmentPages,
     ...workforcePages,
+    ...onboardingPages,
     ...talentPages,
     ...payrollPages,
     { id: "offboarding", label: "离职交接", allow: (c) => c.archive || c.roles.some((role) => ["hr", "manager", "employee", "payroll_reviewer"].includes(role)), load: departures },

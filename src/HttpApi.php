@@ -16,6 +16,7 @@ final class HttpApi
     private readonly Recruitment $recruitment;
     private readonly Employment $employment;
     private readonly WorkforceAccess $workforce;
+    private readonly Onboarding $onboarding;
     private readonly Attendance $attendance;
     private readonly AttendanceImports $attendanceImports;
     private readonly AttendanceCertifications $attendanceCertifications;
@@ -36,6 +37,7 @@ final class HttpApi
         $this->recruitment = new Recruitment($db, $operations, $this->organization);
         $this->employment = new Employment($db, $operations, $this->organization);
         $this->workforce = new WorkforceAccess($db, $operations);
+        $this->onboarding = new Onboarding($db, $operations, $this->organization, $this->recruitment, $this->employment, $this->workforce);
         $this->attendance = new Attendance($db, $operations, $this->workforce);
         $this->attendanceImports = new AttendanceImports($db, $operations, $this->attendance);
         $this->attendanceCertifications = new AttendanceCertifications($db, $operations, $this->workforce, $this->attendance);
@@ -223,6 +225,9 @@ final class HttpApi
             return [200, ['departments' => $this->organization->departments(
                 $actor, $company, Input::date($_GET['on'] ?? null, 'on'),
             )]];
+        }
+        if (str_starts_with($resource, 'onboarding/')) {
+            return $this->onboardingRoute($method, substr($resource, strlen('onboarding/')), $actor, $company, $input);
         }
         if ($method === 'GET' && $resource === 'positions') {
             $on = Input::date($_GET['on'] ?? null, 'on');
@@ -710,6 +715,8 @@ final class HttpApi
         return match ($match[1] . '/' . $match[3]) {
             'requisitions/open' => $this->recruitment->open(
                 $actor, $company, $position, $id, $key, Input::integer($input['version'] ?? null, 'version'),
+                isset($input['approval_id']) || isset($input['approval_revision']) ? Input::integer($input['approval_id'] ?? null, 'approval_id') : null,
+                isset($input['approval_id']) || isset($input['approval_revision']) ? Input::integer($input['approval_revision'] ?? null, 'approval_revision') : null,
             ),
             'requisitions/apply' => $this->recruitment->apply($actor, $company, $position, $id, $key, $input),
             'applications/interview' => $this->recruitment->interview($actor, $company, $position, $id, $key, $input),
@@ -719,6 +726,49 @@ final class HttpApi
                 $actor, $company, $position, $id, $match[3], $key, $input,
             ),
             'offers/onboard' => $this->employment->onboard($actor, $company, $position, $id, $key, $input),
+            default => throw new BusinessError(404, 'route_not_found'),
+        };
+    }
+
+    private function onboardingRoute(string $method, string $resource, Access $actor, int $company, array $input): array
+    {
+        if ($method === 'GET') {
+            $after = Input::integer($_GET['after'] ?? 0, 'after', 0);
+            if (preg_match('#^(approvals|plans)/([0-9]{1,19})$#D', $resource, $match)) {
+                $id = Input::integer($match[2], 'id');
+                return [200, $match[1] === 'approvals'
+                    ? $this->onboarding->funding()->ledger($actor, $company, $id)
+                    : $this->onboarding->plan($actor, $company, $id)];
+            }
+            return [200, [$resource => match ($resource) {
+                'approvals' => $this->onboarding->funding()->approved($actor, $company, $after),
+                'templates' => $this->onboarding->templates($actor, $company, $after),
+                'offers' => $this->onboarding->offers($actor, $company, $after),
+                'plans' => $this->onboarding->plans($actor, $company, $after),
+                'tasks' => $this->onboarding->tasks($actor, $company, $after),
+                default => throw new BusinessError(404, 'route_not_found'),
+            }]];
+        }
+        if ($method !== 'POST') {
+            throw new BusinessError(404, 'route_not_found');
+        }
+        $key = $this->requestKey();
+        if (preg_match('#^approvals/([0-9]{1,19})/requisitions$#D', $resource, $match)) {
+            return [201, $this->onboarding->publishRequisition($actor, $company, Input::integer($match[1], 'approval_id'), $key, $input)];
+        }
+        if (preg_match('#^plans/([0-9]{1,19})/(activate|documents|reschedule|cancel|identity|support)$#D', $resource, $match)) {
+            $id = Input::integer($match[1], 'plan_id');
+            return [200, $match[2] === 'activate'
+                ? $this->onboarding->activate($actor, $company, $id)
+                : $this->onboarding->change($actor, $company, $id, $match[2], $key, $input)];
+        }
+        if (preg_match('#^tasks/([0-9]{1,19})/complete$#D', $resource, $match)) {
+            return [200, $this->onboarding->finishTask($actor, $company, Input::integer($match[1], 'task_id'), $key, $input)];
+        }
+        return match ($resource) {
+            'templates' => [201, $this->onboarding->template($actor, $company, $key, $input)],
+            'plans' => [201, $this->onboarding->create($actor, $company, $key, $input)],
+            'due' => [200, $this->onboarding->due($actor, $company, Input::integer($input['after'] ?? 0, 'after', 0))],
             default => throw new BusinessError(404, 'route_not_found'),
         };
     }

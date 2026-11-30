@@ -39,7 +39,7 @@ final class Organization
     public function grantRole(Access $actor, int $company, int $account, string $role): array
     {
         $actor->administrator();
-        if (!in_array($role, ['hr', 'recruiter', 'manager', 'payroll_maker', 'payroll_reviewer', 'employee'], true)) {
+        if (!in_array($role, ['hr', 'recruiter', 'manager', 'payroll_maker', 'payroll_reviewer', 'employee', 'onboarding_support'], true)) {
             throw new BusinessError(422, 'invalid_role');
         }
         return $this->db->transaction(function () use ($actor, $company, $account, $role): array {
@@ -389,6 +389,33 @@ final class Organization
         }
     }
 
+    public function rescheduleOfferSlot(Access $actor, int $company, int $position, int $offer, string $date): void
+    {
+        $scope = [$actor->groupId, $company, $position];
+        $this->lockPosition($actor, $company, $position);
+        $slot = $this->db->row(
+            'SELECT id FROM headcount_slots
+             WHERE group_id=? AND company_id=? AND position_id=? AND offer_id=? AND released_at IS NULL FOR UPDATE',
+            [...$scope, $offer],
+        ) ?? throw new BusinessError(409, 'offer_slot_missing');
+        $budget = $this->db->row(
+            'SELECT id,capacity,ends_before FROM headcount_budgets
+             WHERE group_id=? AND company_id=? AND position_id=? AND starts_on<=? AND ends_before>?',
+            [...$scope, $date, $date],
+        ) ?? throw new BusinessError(409, 'budget_not_found', ['effective_on' => $date]);
+        $this->activeRevision($actor, $company, $position, $date);
+        $retired = $this->db->row(
+            'SELECT effective_from FROM position_revisions WHERE group_id=? AND company_id=? AND position_id=? AND active=0
+             AND effective_from>? AND effective_from<? ORDER BY effective_from LIMIT 1', [...$scope, $date, $budget['ends_before']],
+        );
+        if ($retired !== null) {
+            throw new BusinessError(409, 'position_inactive', ['effective_on' => $retired['effective_from']]);
+        }
+        $this->checkCapacity($scope, $date, $budget['ends_before'], (int) $budget['capacity'], 10000, (int) $budget['id'], (int) $slot['id']);
+        $this->db->run('UPDATE headcount_slots SET starts_on=?,ends_before=?,budget_id=? WHERE id=?',
+            [$date, $budget['ends_before'], $budget['id'], $slot['id']]);
+    }
+
     private function checkCapacity(
         array $scope,
         string $start,
@@ -423,7 +450,7 @@ final class Organization
             'SELECT s.starts_on, s.ends_before, COALESCE(f.fte_bp,10000) fte_bp FROM headcount_slots s
              LEFT JOIN headcount_slot_workloads f ON f.slot_id=s.id
              WHERE s.group_id=? AND s.company_id=? AND s.position_id=? AND s.budget_id=? AND s.released_at IS NULL
-               AND starts_on<? AND ends_before>?
+               AND s.starts_on<? AND s.ends_before>? AND s.id<>?
              UNION ALL
              SELECT a.effective_from AS starts_on, a.effective_until AS ends_before, COALESCE(f.fte_bp,10000) fte_bp FROM assignments a
              JOIN headcount_slots s ON s.group_id=a.group_id AND s.company_id=a.company_id AND s.position_id=a.position_id AND s.id=a.slot_id
@@ -434,7 +461,7 @@ final class Organization
              SELECT m.effective_date,NULL,m.reserved_fte FROM internal_moves m JOIN headcount_slots s ON s.id=m.slot_id
              WHERE m.group_id=? AND m.company_id=? AND m.to_position=? AND m.state IN (\'awaiting_signatures\',\'scheduled\')
                AND s.budget_id<>? AND m.effective_date<? AND m.slot_id<>?',
-            [...$scope, $budgetId, $until, $start, ...$scope, $budgetId, $until, $start,...$scope,$budgetId,$until,$excludePendingSlot],
+            [...$scope, $budgetId, $until, $start, $excludePendingSlot, ...$scope, $budgetId, $until, $start,...$scope,$budgetId,$until,$excludePendingSlot],
         );
     }
 

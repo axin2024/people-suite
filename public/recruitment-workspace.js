@@ -251,9 +251,12 @@ async function requisitionDetails(ctx, route) {
     if (ctx.current()) ctx.tools(button("返回招聘申请", () => ctx.go({ on, position, title })));
     const first = await ctx.request(path);
     const item = first.requisition;
+    const approval = item.approval;
     const contents = [
         panel(`${title} · 招聘申请 ${requisition}`, facts([
             ["计划到岗", item.proposed_start], ["原因", item.justification], ["状态", label(item.state)], ["当前版本", item.version],
+            ...(approval ? [["批准编制", `#${approval.id} · 版本 ${approval.revision}`],
+                ["成本中心", approval.department_id], ["批准期间", `${approval.starts_on} 至 ${approval.ends_before}（不含）`]] : []),
         ])),
         await ctx.list("候选人申请", path, "applications", null, null, null, {
             first, render: (rows) => candidateCards(rows, title,
@@ -317,7 +320,7 @@ async function applicationDetails(ctx, route) {
     }
     const active = data.offers.at(-1);
     if (canManage(ctx.company) && active && ["draft", "signed", "accepted"].includes(active.state)) {
-        contents.push(...offerActions(ctx, route, `${root}/offers/${active.id}`, active));
+        contents.push(...offerActions(ctx, route, `${root}/offers/${active.id}`, active, data.approval));
     }
     return contents;
 }
@@ -344,13 +347,17 @@ function interviewSchedule(ctx, route, path, current) {
     return section;
 }
 
-function offerActions(ctx, route, path, offer) {
+function offerActions(ctx, route, path, offer, approval) {
     const actions = { draft: [["sign", "签核录用"]], signed: [["accept", "接受录用并占编"]], accepted: [] };
     const decide = ctx.form([reference("录用决定编号")],
         [...actions[offer.state], ["revoke", "撤销录用", true]], (action, body, key) => ctx.request(`${path}/${action}`, {
             ...body, version: offer.version,
         }, key), (result) => ctx.go(route, `录用已更新为「${label(result.state)}」。`));
     const contents = [panel(`录用决定 · ${offer.id}`, decide)];
+    if (offer.state === "accepted" && approval) {
+        contents.push(panel("办理入职", button("打开待入职工作区", () => ctx.navigate("onboarding"))));
+        return contents;
+    }
     if (offer.state === "accepted") {
         const intake = ctx.form([
             reference("员工编号", "employee_code"), reference("合同编号", "contract_ref"),

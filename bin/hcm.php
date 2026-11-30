@@ -14,6 +14,7 @@ if ($argc < 2 || in_array($argv[1], ['help', '--help'], true)) {
     fwrite(STDOUT, "Usage:\n  php bin/hcm.php migrate\n  php bin/hcm.php health\n"
         . "  php bin/hcm.php create-group GROUP GROUP_NAME ADMIN_EMAIL ADMIN_NAME\n"
         . "  php bin/hcm.php apply-due-moves GROUP HR_EMAIL COMPANY [AFTER_ID]\n"
+        . "  php bin/hcm.php activate-due-onboardings GROUP HR_EMAIL COMPANY [AFTER_ID]\n"
         . "  php bin/hcm.php workforce-rollout GROUP HR_EMAIL COMPANY preflight|backfill|activate|status|drain [BATCH_SIZE]\n"
         . "  php bin/hcm.php import-plan GROUP HR_EMAIL COMPANY YEAR CODE PREVIOUS_REVISION NAME REQUEST_KEY CSV_PATH\n"
         . "  php bin/hcm.php demo-seed|demo-finish|demo-check\n"
@@ -32,6 +33,7 @@ try {
         'apply-due-moves' => (new PeopleSuite\InternalMoves($db,new PeopleSuite\Operations($db)))->due(
             (new Accounts($db))->authenticate($argv[2] ?? '',$argv[3] ?? '',inputPassword()),PeopleSuite\Input::integer($argv[4] ?? null,'company_id'),
             PeopleSuite\Input::integer($argv[5] ?? 0,'after',0)),
+        'activate-due-onboardings' => activateDueOnboardings($db, array_slice($argv, 2)),
         'import-plan' => importPlan($db,array_slice($argv,2)),
         'health' => ['ready' => $schema->ready()],
         'create-group' => createGroup($db, array_slice($argv, 2)),
@@ -66,6 +68,17 @@ function inputPassword(): string
         throw new BusinessError(422, 'password_required');
     }
     return rtrim($line, "\r\n");
+}
+
+function activateDueOnboardings(Database $db, array $arguments): array
+{
+    $actor = (new Accounts($db))->authenticate($arguments[0] ?? '', $arguments[1] ?? '', inputPassword());
+    $company = PeopleSuite\Input::integer($arguments[2] ?? null, 'company_id');
+    $after = PeopleSuite\Input::integer($arguments[3] ?? 0, 'after', 0);
+    $operations = new PeopleSuite\Operations($db);
+    $organization = new PeopleSuite\Organization($db, $operations);
+    return (new PeopleSuite\Onboarding($db, $operations, $organization, new PeopleSuite\Recruitment($db, $operations, $organization),
+        new PeopleSuite\Employment($db, $operations, $organization), new PeopleSuite\WorkforceAccess($db, $operations)))->due($actor, $company, $after);
 }
 
 function importPlan(Database $db,array $args): array

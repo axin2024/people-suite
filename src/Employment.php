@@ -13,21 +13,26 @@ final class Employment
     ) {
     }
 
-    public function onboard(Access $actor, int $company, int $position, int $offerId, string $key, array $input): array
+    public function onboard(Access $actor, int $company, int $position, int $offerId, string $key, array $input, ?int $planId = null): array
     {
         $actor->company($company, 'hr');
         $version = Input::integer($input['version'] ?? null, 'version');
         $code = Input::code($input['employee_code'] ?? null, 'employee_code');
         $contract = Input::code($input['contract_ref'] ?? null, 'contract_ref');
         $end = isset($input['contract_ends_before']) ? Input::date($input['contract_ends_before'], 'contract_ends_before') : null;
-        return $this->operations->once($actor, $company, 'employment.onboard', $key, [
+        $request = [
             'offer_id' => $offerId, 'position_id' => $position, 'version' => $version,
             'employee_code' => $code, 'contract_ref' => $contract, 'contract_ends_before' => $end,
-        ], function () use ($actor, $company, $position, $offerId, $version, $code, $contract, $end): array {
+        ];
+        if ($planId !== null) {
+            $request['plan_id'] = $planId;
+        }
+        return $this->operations->once($actor, $company, 'employment.onboard', $key, $request,
+            function () use ($actor, $company, $position, $offerId, $version, $code, $contract, $end, $planId): array {
             $this->organization->lockPosition($actor, $company, $position);
             $scope = [$actor->groupId, $company, $position, $offerId];
             $offer = $this->db->row(
-                'SELECT o.state, o.version, o.effective_on, o.monthly_minor, o.application_id, a.candidate_id
+                'SELECT o.state, o.version, o.effective_on, o.monthly_minor, o.application_id, a.candidate_id, a.requisition_id
                  FROM offers o JOIN applications a
                  ON a.group_id=o.group_id AND a.company_id=o.company_id AND a.position_id=o.position_id AND a.id=o.application_id
                  WHERE o.group_id=? AND o.company_id=? AND o.position_id=? AND o.id=? FOR UPDATE',
@@ -37,11 +42,24 @@ final class Employment
                 throw new BusinessError(409, 'offer_state_conflict', ['state' => $offer['state'], 'version' => (int) $offer['version']]);
             }
             $start = $offer['effective_on'];
+            $funding = new HiringFunding($this->db, $this->organization);
+            $approval = $funding->forRequisition($actor, $company, $position, (int) $offer['requisition_id']);
+            if ($approval !== null) {
+                if ($planId === null) {
+                    throw new BusinessError(409, 'onboarding_plan_required');
+                }
+                $plan = $this->db->row(
+                    "SELECT starts_on FROM onboarding_plans WHERE group_id=? AND company_id=? AND position_id=? AND offer_id=?
+                     AND id=? AND state='ready' AND offer_version=? FOR UPDATE", [...$scope, $planId, $version],
+                ) ?? throw new BusinessError(409, 'onboarding_plan_not_ready');
+                $start = $plan['starts_on'];
+                $funding->validateDate($actor, $company, $position, $approval, $start);
+            }
             $this->contractDates($start, $end);
             $slot = $this->db->row(
                 'SELECT id FROM headcount_slots
-                 WHERE group_id=? AND company_id=? AND position_id=? AND offer_id=? AND released_at IS NULL',
-                $scope,
+                 WHERE group_id=? AND company_id=? AND position_id=? AND offer_id=? AND released_at IS NULL AND starts_on=?',
+                [...$scope, $start],
             ) ?? throw new BusinessError(409, 'offer_slot_missing');
             $revision = $this->organization->activeRevision($actor, $company, $position, $start);
             $this->organization->checkFutureAssignment($actor, $company, $position, (int) $slot['id']);

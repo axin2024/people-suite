@@ -6,11 +6,14 @@ namespace PeopleSuite;
 
 final class Recruitment
 {
+    private readonly HiringFunding $funding;
+
     public function __construct(
         private readonly Database $db,
         private readonly Operations $operations,
         private readonly Organization $organization,
     ) {
+        $this->funding = new HiringFunding($db, $organization);
     }
 
     public function request(Access $actor, int $company, int $position, string $key, array $input): array
@@ -32,19 +35,31 @@ final class Recruitment
         });
     }
 
-    public function open(Access $actor, int $company, int $position, int $id, string $key, int $version): array
+    public function open(
+        Access $actor, int $company, int $position, int $id, string $key, int $version,
+        ?int $approval = null, ?int $approvalRevision = null,
+    ): array
     {
         $actor->company($company, 'hr');
         $actor->recruitment($company, $position);
-        return $this->operations->once($actor, $company, 'requisition.open', $key, [
+        $input = [
             'position_id' => $position, 'id' => $id, 'version' => $version,
-        ], function () use ($actor, $company, $position, $id, $version): array {
+        ];
+        if ($approval !== null && $approvalRevision !== null) {
+            $input += ['approval_id' => $approval, 'approval_revision' => $approvalRevision];
+        }
+        return $this->operations->once($actor, $company, 'requisition.open', $key, $input,
+            function () use ($actor, $company, $position, $id, $version, $approval, $approvalRevision): array {
             $this->organization->lockPosition($actor, $company, $position);
             $row = $this->requisition($actor, $company, $position, $id, true);
             $this->requireState($row, $version, 'pending');
             $this->organization->activeRevision($actor, $company, $position, $row['proposed_start']);
+            $facts = [];
+            if ($approval !== null && $approvalRevision !== null) {
+                $facts['approval'] = $this->funding->bind($actor, $company, $position, $id, $approval, $approvalRevision, $row['proposed_start']);
+            }
             $this->db->run("UPDATE requisitions SET state='open', version=version+1 WHERE id=?", [$id]);
-            return $this->record($actor, $company, 'requisition', $id, $version + 1, 'open');
+            return $this->record($actor, $company, 'requisition', $id, $version + 1, 'open', $facts);
         });
     }
 
@@ -159,6 +174,10 @@ final class Recruitment
             $row = $this->application($actor, $company, $position, $application, true);
             $this->requireState($row, $version, 'interviewed');
             $this->organization->activeRevision($actor, $company, $position, $start);
+            $funding = $this->funding->forRequisition($actor, $company, $position, (int) $row['requisition_id']);
+            if ($funding !== null) {
+                $this->funding->validateDate($actor, $company, $position, $funding, $start);
+            }
             $id = $this->db->insert(
                 "INSERT INTO offers (group_id, company_id, position_id, application_id, drafted_by, effective_on, monthly_minor, state)
                  VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')",
@@ -221,6 +240,14 @@ final class Recruitment
             if ($action === 'sign') {
                 $this->db->run('UPDATE offers SET signed_by=? WHERE id=?', [$actor->accountId, $offer]);
             } elseif ($action === 'accept') {
+                $application = $this->application($actor, $company, $position, (int) $row['application_id'], true);
+                $funding = $this->funding->forRequisition($actor, $company, $position, (int) $application['requisition_id']);
+                if ($funding !== null) {
+                    $this->funding->validateDate($actor, $company, $position, $funding, $row['effective_on']);
+                    $this->funding->available($actor, $company, (int) $funding['id'], $row['effective_on']);
+                    $facts['approval_id'] = (int) $funding['id'];
+                    $facts['approval_revision'] = (int) $funding['revision'];
+                }
                 $facts['slot_id'] = $this->organization->reserve($actor, $company, $position, $row['effective_on'], $offer);
                 $this->setApplication((int) $row['application_id'], 'accepted');
             } else {
@@ -230,6 +257,14 @@ final class Recruitment
                     $scope,
                 );
                 $this->setApplication((int) $row['application_id'], 'interviewed');
+                $plan = $this->db->row("SELECT id FROM onboarding_plans
+                    WHERE group_id=? AND company_id=? AND position_id=? AND offer_id=? AND state IN ('awaiting_documents','ready') FOR UPDATE", $scope);
+                if ($plan !== null) {
+                    $this->db->run("UPDATE onboarding_plans SET state='cancelled',revision=revision+1 WHERE id=?", [$plan['id']]);
+                    $this->operations->audit($actor, $company, 'onboarding_plan', (int) $plan['id'], 'cancelled', [
+                        'offer_id' => $offer, 'decision_ref' => $decision,
+                    ]);
+                }
             }
             $this->db->run('UPDATE offers SET state=?, version=version+1, decision_ref=? WHERE id=?', [
                 $next, $decision, $offer,
@@ -252,6 +287,7 @@ final class Recruitment
     {
         $actor->recruitment($company, $position);
         $request = $this->requisition($actor, $company, $position, $requisition, false);
+        $request['approval'] = $this->funding->forRequisition($actor, $company, $position, $requisition);
         $applications = $this->db->rows(
             'SELECT a.id, a.state, a.version, c.display_name, c.identity_ref, a.next_interview_at, a.next_interview_location
              FROM applications a JOIN candidates c ON c.group_id=a.group_id AND c.id=a.candidate_id
@@ -269,6 +305,7 @@ final class Recruitment
         $scope = [$actor->groupId, $company, $position, $id];
         return [
             'application' => $application,
+            'approval' => $this->funding->forRequisition($actor, $company, $position, (int) $application['requisition_id']),
             'candidate' => $this->db->row('SELECT identity_ref, display_name FROM candidates WHERE group_id=? AND id=?', [
                 $actor->groupId, $application['candidate_id'],
             ]),

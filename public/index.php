@@ -28,6 +28,7 @@ $workspaceFiles = [
     '/workforce-workspace.js' => ['workforce-workspace.js', 'text/javascript'],
     '/recruitment-workspace.js' => ['recruitment-workspace.js', 'text/javascript'],
     '/onboarding-workspace.js' => ['onboarding-workspace.js', 'text/javascript'],
+    '/roster-workspace.js' => ['roster-workspace.js', 'text/javascript'],
     '/workspace.css' => ['workspace.css', 'text/css'],
 ];
 if ($method === 'GET' && isset($workspaceFiles[$path])) {

@@ -30,32 +30,67 @@ final class Attendance
         return $this->operations->once($actor, $company, 'shift.schedule', $key, [
             'employment_id' => $employment, 'workday' => $day, 'starts_at' => $start, 'ends_at' => $end,
         ], function () use ($actor, $company, $employment, $day, $start, $end): array {
-            $timezone = $this->db->row('SELECT timezone FROM companies WHERE group_id=? AND id=?', [$actor->groupId, $company]);
-            $localStart = (new DateTimeImmutable('@' . $start))->setTimezone(new DateTimeZone($timezone['timezone']));
-            if ($localStart->format('Y-m-d') !== $day) {
-                throw new BusinessError(422, 'shift_must_start_on_workday');
-            }
-            $this->workforce->lockEmployment($actor, $company, $employment, $day);
-            $this->workforce->requireNewWorkAllowed($actor, $company, $employment, $day);
-            $scope = [$actor->groupId, $company, $employment];
-            $overlap = $this->db->row(
-                "SELECT id, workday FROM shifts WHERE group_id=? AND company_id=? AND employment_id=? AND state='scheduled'
-                 AND starts_at<? AND ends_at>? ORDER BY starts_at, id LIMIT 1",
-                [...$scope, $end, $start],
-            );
-            if ($overlap !== null) {
-                throw new BusinessError(409, 'shift_overlap', $overlap);
-            }
-            $shift = $this->db->insert(
-                'INSERT INTO shifts (group_id, company_id, employment_id, workday, starts_at, ends_at) VALUES (?, ?, ?, ?, ?, ?)',
-                [...$scope, $day, $start, $end],
-            );
-            $version = $this->append($actor, $company, $shift, 1, 'scheduled', 0, []);
-            $this->operations->audit($actor, $company, 'shift', $shift, 'shift.scheduled', [
-                'employment_id' => $employment, 'workday' => $day, 'watermark' => $version['watermark'],
-            ]);
-            return ['shift_id' => $shift, 'workday' => $day, ...$version];
+            return $this->createShift($actor,$company,$employment,$day,$start,$end);
         });
+    }
+
+    public function materializeSlot(Access $actor,int $company,array $week,array $slot):array
+    {
+        $employment=$slot['employment_id'];
+        $staff=new StoreStaff($this->db,$this->operations);
+        $owner=$this->db->row('SELECT p.account_id FROM employments e JOIN employees p ON p.group_id=e.group_id AND p.id=e.employee_id WHERE e.group_id=? AND e.company_id=? AND e.id=?',[$actor->groupId,$company,$employment]);
+        if (($owner['account_id']??null)===$actor->accountId) {
+            $staff->own($actor,$company,$employment);
+        } else {
+            (new StoreRosters($this->db,$this->operations))->manage($actor,$company,$week['store_id']);
+        }
+        $day=(new DateTimeImmutable('@'.$slot['starts_at']))->setTimezone(new DateTimeZone($week['timezone']))->format('Y-m-d');
+        return $this->createShift($actor,$company,$employment,$day,$slot['starts_at'],$slot['ends_at']);
+    }
+
+    private function createShift(Access $actor,int $company,int $employment,string $day,int $start,int $end):array
+    {
+        $timezone = $this->db->row('SELECT timezone FROM companies WHERE group_id=? AND id=?', [$actor->groupId, $company]);
+        $localStart = (new DateTimeImmutable('@' . $start))->setTimezone(new DateTimeZone($timezone['timezone']));
+        if ($localStart->format('Y-m-d') !== $day) {
+            throw new BusinessError(422, 'shift_must_start_on_workday');
+        }
+        $this->workforce->lockEmployment($actor, $company, $employment, $day);
+        $this->workforce->requireNewWorkAllowed($actor, $company, $employment, $day);
+        $scope = [$actor->groupId, $company, $employment];
+        $overlap = $this->db->row(
+            "SELECT id, workday FROM shifts WHERE group_id=? AND company_id=? AND employment_id=? AND state='scheduled'
+             AND starts_at<? AND ends_at>? ORDER BY starts_at, id LIMIT 1",
+            [...$scope, $end, $start],
+        );
+        if ($overlap !== null) {
+            throw new BusinessError(409, 'shift_overlap', $overlap);
+        }
+        if ($this->db->row("SELECT s.id FROM store_slots s JOIN store_rosters r ON r.group_id=s.group_id AND r.company_id=s.company_id AND r.id=s.roster_id
+            JOIN shifts h ON h.group_id=s.group_id AND h.company_id=s.company_id AND h.id=s.shift_id AND h.state='scheduled'
+            WHERE s.group_id=? AND s.company_id=? AND s.employment_id=? AND h.starts_at<?+r.rest_minutes*60 AND h.ends_at>?-r.rest_minutes*60 LIMIT 1",
+            [...$scope,$end,$start])) {throw new BusinessError(409,'insufficient_rest_or_shift_overlap');}
+        $shift = $this->db->insert(
+            'INSERT INTO shifts (group_id, company_id, employment_id, workday, starts_at, ends_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [...$scope, $day, $start, $end],
+        );
+        $version = $this->append($actor, $company, $shift, 1, 'scheduled', 0, []);
+        $this->operations->audit($actor, $company, 'shift', $shift, 'shift.scheduled', [
+            'employment_id' => $employment, 'workday' => $day, 'watermark' => $version['watermark'],
+        ]);
+        return ['shift_id' => $shift, 'workday' => $day, ...$version];
+    }
+
+    public function releaseRosterShift(Access $actor,int $company,int $shiftId,string $reason):void
+    {
+        $shift=$this->shift($actor,$company,$shiftId);
+        (new StoreStaff($this->db,$this->operations))->own($actor,$company,$shift['employment_id']);
+        $this->workforce->lockEmployment($actor,$company,$shift['employment_id']);
+        $current=$this->version($actor,$company,$shiftId);
+        $evidence=$this->derive($actor,$company,$shift);
+        if ($current['state']!=='scheduled' || $evidence['punch_ids']!==[]) {throw new BusinessError(409,'shift_already_in_progress');}
+        $this->db->run("UPDATE shifts SET state='cancelled' WHERE group_id=? AND company_id=? AND id=?",[$actor->groupId,$company,$shiftId]);
+        $this->append($actor,$company,$shiftId,$current['version']+1,'cancelled',0,$evidence,'roster-release-'.$shiftId,$reason);
     }
 
     public function punch(Access $actor, int $company, int $shiftId, string $key, array $input): array
@@ -148,6 +183,11 @@ final class Attendance
             $employment = (int) $shift['employment_id'];
             $this->workforce->lockEmployment($actor, $company, $employment);
             $role = $this->workforce->visibility($actor, $company, $employment, $shift['workday'], false);
+            $scope=[$actor->groupId,$company,$id];
+            if ($this->db->row('SELECT id FROM store_slots WHERE group_id=? AND company_id=? AND shift_id=?',$scope)
+                && (in_array($state,['worked','cancelled'],true) || $this->db->row('SELECT id FROM store_time_reviews WHERE group_id=? AND company_id=? AND shift_id=? LIMIT 1',$scope))) {
+                throw new BusinessError(409,'use_store_roster_review');
+            }
             if ($minutes !== null && $role !== 'hr') {
                 throw new BusinessError(403, 'attendance_override_requires_hr');
             }
@@ -275,6 +315,20 @@ final class Attendance
             throw new BusinessError(409, 'punch_event_conflict');
         }
         return ['punch_id' => (int) $row['id'], 'shift_id' => (int) $row['shift_id'], 'workday' => $shift['workday']];
+    }
+
+    public function rosterEvidence(Access $actor,int $company,array $shift):array
+    {
+        return ['version'=>$this->version($actor,$company,$shift['id'])['version']]+$this->derive($actor,$company,$shift);
+    }
+
+    public function approveRosterMinutes(Access $actor,int $company,array $shift,int $expected,int $minutes,array $evidence,string $reason):array
+    {
+        $current=$this->version($actor,$company,$shift['id']);
+        if ($current['version']!==$expected || $current['state']==='cancelled') {throw new BusinessError(409,'attendance_version_conflict');}
+        $result=$this->append($actor,$company,$shift['id'],$expected+1,'worked',$minutes,$evidence,'store-hours-'.$shift['id'].'-'.$expected,$reason);
+        $this->operations->audit($actor,$company,'shift',$shift['id'],'attendance.store_approved',['minutes'=>$minutes,'watermark'=>$result['watermark']]);
+        return $result;
     }
 
     private function derive(Access $actor, int $company, array $shift): array

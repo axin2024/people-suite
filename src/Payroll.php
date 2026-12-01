@@ -148,6 +148,7 @@ final class Payroll
                     $summary[$total] += $calculated[$total];
                 }
             }
+            (new StoreCosting($this->db))->freeze($scope,$trialId,$start,$watermark);
             $summary['eligible_count'] += $this->adjustments->attachToTrial($scope, $id, $trialId);
             $this->db->run(
                 'UPDATE payroll_trials SET eligible_count=?, blocked_count=?, gross_minor=?, net_minor=?, cost_minor=? WHERE id=?',
@@ -198,7 +199,7 @@ final class Payroll
             [...$scope, $id],
         );
         return ['run' => $run, 'trial' => $this->withAdjustedTotals($scope, (int) $trial['id'], $trial),
-            'payslips' => $payslips, 'review_events' => $reviews,
+            'payslips' => $payslips, 'review_events' => $reviews, 'store_costs'=>(new StoreCosting($this->db))->forTrial($scope,$trial['id']),
             'delegation' => $run['state'] === 'in_review' ? $this->activeDelegation($scope, $id, (int) $run['version']) : null,
             'closure' => $this->closure($scope, $id)];
     }
@@ -343,6 +344,7 @@ final class Payroll
                 'publish' => 'published',
             };
             $digest = null;
+            if ($action==='submit' || $action==='close') {(new StoreCosting($this->db))->verifyCurrent($scope,$trial['id'],$run['period_start']);}
             if ($action === 'close' || $action === 'publish') {
                 $digest = $this->snapshotDigest($scope, $run, $trial);
                 if ($action === 'close') {
@@ -560,6 +562,9 @@ final class Payroll
         }
         foreach ($this->adjustments->forTrial($scope, (int) $trial['id']) as $adjustment) {
             hash_update($hash, json_encode(['payroll-adjustment-v1', $adjustment], JSON_THROW_ON_ERROR) . "\n");
+        }
+        foreach ((new StoreCosting($this->db))->forTrial($scope,$trial['id']) as $entry) {
+            hash_update($hash,json_encode(['store-cost-v1',$entry],JSON_THROW_ON_ERROR)."\n");
         }
         return hash_final($hash);
     }

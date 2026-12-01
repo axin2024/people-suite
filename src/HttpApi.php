@@ -226,6 +226,58 @@ final class HttpApi
                 $actor, $company, Input::date($_GET['on'] ?? null, 'on'),
             )]];
         }
+        if ($resource==='rosters' || str_starts_with($resource,'rosters/')) {
+            $rosters=new StoreRosters($this->db,$this->operations);
+            $staff=new StoreStaff($this->db,$this->operations);
+            $schedule=new StoreScheduling($this->db,$this->operations);
+            $exchange=new StoreExchanges($this->db,$this->operations);
+            if ($method==='GET' && $resource==='rosters/directory') {
+                return [200,(new StoreDirectory($this->db))->week($actor,$company,Input::date($_GET['week_start']??null,'week_start'))];
+            }
+            if (preg_match('#^rosters/shifts/([1-9][0-9]{0,18})/(hours|correct|approve-hours)$#D',$resource,$route)) {
+                $hours=new StoreHours($this->db,$this->operations);
+                $shift=Input::integer($route[1],'shift_id');
+                if ($method==='GET' && $route[2]==='hours') {return [200,$hours->view($actor,$company,$shift)];}
+                if ($method==='POST' && $route[2]==='correct') {return [201,$hours->correct($actor,$company,$shift,$this->requestKey(),$input)];}
+                if ($method==='POST' && $route[2]==='approve-hours') {return [200,$hours->approve($actor,$company,$shift,$this->requestKey(),$input)];}
+            }
+            if ($method==='POST' && $resource==='rosters/rates') {
+                return [201,(new StoreCosting($this->db))->rate($actor,$company,$this->requestKey(),$input)];
+            }
+            if ($method==='GET' && $resource==='rosters/costs') {
+                return [200,(new StoreCosting($this->db))->month($actor,$company,Input::date($_GET['period_start']??null,'period_start'))];
+            }
+            if ($method==='POST' && preg_match('#^rosters/reviews/([1-9][0-9]{0,18})/post$#D',$resource,$route)) {
+                return [200,(new StoreCosting($this->db))->post($actor,$company,Input::integer($route[1],'review_id'),$this->requestKey())];
+            }
+            if ($method==='GET' && $resource==='rosters/vacancies') {return [200,['slots'=>$exchange->vacancies($actor,$company,Input::integer($_GET['employment_id']??null,'employment_id'),Input::date($_GET['week_start']??null,'week_start'))]];}
+            if ($method==='POST' && preg_match('#^rosters/slots/([1-9][0-9]{0,18})/(release|claim)$#D',$resource,$route)) {
+                $id=Input::integer($route[1],'slot_id');$key=$this->requestKey();
+                return [200,$route[2]==='release'?$exchange->release($actor,$company,$id,$key,$input):$exchange->claim($actor,$company,$id,$key,Input::integer($input['employment_id']??null,'employment_id'))];
+            }
+            if ($method==='GET' && $resource==='rosters/mine') {return [200,['slots'=>$schedule->mine($actor,$company,Input::date($_GET['week_start']??null,'week_start'))]];}
+            if ($method==='POST' && $resource==='rosters/availability') {return [200,$staff->available($actor,$company,$this->requestKey(),$input)];}
+            if ($method==='POST' && $resource==='rosters/loans') {return [201,$staff->offer($actor,$company,$this->requestKey(),$input)];}
+            if ($method==='POST' && preg_match('#^rosters/loans/([1-9][0-9]{0,18})/(approve|revoke)$#D',$resource,$route)) {
+                return [200,$staff->decide($actor,$company,Input::integer($route[1],'loan_id'),$route[2],$this->requestKey())];
+            }
+            if ($method==='POST' && $resource==='rosters/managers') {return [200,$rosters->grant($actor,$company,$this->requestKey(),$input)];}
+            if ($method==='POST' && $resource==='rosters') {return [201,$rosters->open($actor,$company,$this->requestKey(),$input)];}
+            if (preg_match('#^rosters/([1-9][0-9]{0,18})(?:/(demand|slot|generate|publish))?$#D',$resource,$route)) {
+                $id=Input::integer($route[1],'roster_id');
+                if ($method==='GET' && !isset($route[2])) {return [200,$rosters->board($actor,$company,$id)];}
+                if ($method==='POST' && isset($route[2])) {
+                    $key=$this->requestKey();
+                    return [200,match ($route[2]) {
+                        'demand'=>$rosters->demand($actor,$company,$id,$key,$input),
+                        'slot'=>$schedule->save($actor,$company,$id,$key,$input),
+                        'generate'=>$schedule->generate($actor,$company,$id,$key,Input::integer($input['version']??null,'version')),
+                        'publish'=>$schedule->publish($actor,$company,$id,$key,Input::integer($input['version']??null,'version')),
+                    }];
+                }
+            }
+            throw new BusinessError(404,'route_not_found');
+        }
         if (str_starts_with($resource, 'onboarding/')) {
             return $this->onboardingRoute($method, substr($resource, strlen('onboarding/')), $actor, $company, $input);
         }

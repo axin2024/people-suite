@@ -7,6 +7,7 @@ import { talentPages } from "./talent-workspace.js";
 import { workforcePages } from "./workforce-workspace.js";
 import { recruitmentPages } from "./recruitment-workspace.js";
 import { onboardingPages } from "./onboarding-workspace.js";
+import { rosterPages } from "./roster-workspace.js";
 
 const $ = (id) => document.getElementById(id);
 const view = $("view");
@@ -18,6 +19,20 @@ const roles = { hr: "人事", recruiter: "招聘专员", manager: "直属主管"
 const taskNames = { HANDOVER: "业务交接", ACCESS: "权限与资源清点", EQUIPMENT: "设备归还确认", PAYROLL: "薪资结算确认" };
 const blockerKinds = { task: "交接清单", employee_request: "员工申请", leave: "请假", shift: "排班", payslip_inquiry: "工资核对" };
 const errors = {
+    use_store_roster_review: "这份班次由门店排班管理，请在班表中办理换班或核准工时。",
+    effective_rate_already_set: "这个生效日已有不同费率，请选择新的生效日。",
+    insufficient_rest_or_shift_overlap: "与其他班次重叠，或前后两个班次之间休息不足。",
+    vacancy_already_claimed: "这份空班已被其他员工认领，请刷新列表。",
+    worker_not_qualified_for_store: "岗位或借调不涵盖这家门店和班次日期。",
+    independent_receiving_approval_required: "请由借入店另一名授权经理确认借调。",
+    outside_worker_availability: "班次超出员工登记的可工作时段。",
+    refresh_roster_draft: "班表已变更，请刷新并重新核对。",
+    refresh_clock_evidence: "打卡或补正已变更，请刷新后再核准。",
+    employee_correction_required: "这份班次有异常打卡，请先由员工提交补正。",
+    effective_hourly_rate_required: "请由财务先登记覆盖该班次日期的岗位费率。",
+    store_week_exists: "本周班表已经创建，可从门店列表打开。",
+    week_must_start_monday: "请选择星期一作为周起始日。",
+    independent_review_after_shift_required: "班次结束后，请由另一名授权经理核准。",
     workforce_intake_closed: "此法人尚未启用人才规划，或正在停止受理新请求。",
     offer_or_opening_changed: "岗位或录用修订已变更，请重新预检。",
     move_revision_changed: "调任单已有新进展，请刷新详情。",
@@ -254,6 +269,7 @@ const pages = [
     ...recruitmentPages,
     ...workforcePages,
     ...onboardingPages,
+    ...rosterPages,
     ...talentPages,
     ...payrollPages,
     { id: "offboarding", label: "离职交接", allow: (c) => c.archive || c.roles.some((role) => ["hr", "manager", "employee", "payroll_reviewer"].includes(role)), load: departures },

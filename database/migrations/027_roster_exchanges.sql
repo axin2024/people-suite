@@ -1,0 +1,31 @@
+ALTER TABLE leave_requests ADD UNIQUE KEY leave_request_scope(group_id,company_id,id);
+
+CREATE TABLE IF NOT EXISTS store_exchanges (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    group_id BIGINT UNSIGNED NOT NULL,
+    company_id BIGINT UNSIGNED NOT NULL,
+    slot_id BIGINT UNSIGNED NOT NULL,
+    old_shift_id BIGINT UNSIGNED,
+    old_employment_id BIGINT UNSIGNED,
+    target_employment_id BIGINT UNSIGNED,
+    leave_id BIGINT UNSIGNED,
+    reason VARCHAR(600) NOT NULL,
+    released_by BIGINT UNSIGNED,
+    claimed_by BIGINT UNSIGNED,
+    new_employment_id BIGINT UNSIGNED,
+    new_shift_id BIGINT UNSIGNED,
+    released_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    claimed_at DATETIME(6),
+    UNIQUE KEY exchange_old_shift(group_id,company_id,old_shift_id),
+    UNIQUE KEY exchange_new_shift(group_id,company_id,new_shift_id),
+    KEY exchange_slot(group_id,company_id,slot_id,id),
+    FOREIGN KEY(group_id,company_id,slot_id) REFERENCES store_slots(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,old_shift_id) REFERENCES shifts(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,new_shift_id) REFERENCES shifts(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,old_employment_id) REFERENCES employments(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,target_employment_id) REFERENCES employments(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,new_employment_id) REFERENCES employments(group_id,company_id,id),
+    FOREIGN KEY(group_id,company_id,leave_id) REFERENCES leave_requests(group_id,company_id,id),
+    FOREIGN KEY(group_id,released_by) REFERENCES accounts(group_id,id),
+    FOREIGN KEY(group_id,claimed_by) REFERENCES accounts(group_id,id)
+) ENGINE=InnoDB;
